@@ -1,11 +1,14 @@
 from collections.abc import AsyncGenerator
+
 import structlog
 
 from src.domain.ports.llm import LLMClient
 from src.domain.value_objects.token_budget import TokenBudget
+
 from .groq_adapter import GroqAdapter
 
 logger = structlog.get_logger(__name__)
+
 
 class LLMRouter(LLMClient):
     """
@@ -40,6 +43,8 @@ class LLMRouter(LLMClient):
                     yield token
                 return
             except Exception as e:
-                logger.warning(f"Provider {getattr(provider, 'model', 'Unknown')} stream failed: {e}")
+                logger.warning(
+                    f"Provider {getattr(provider, 'model', 'Unknown')} stream failed: {e}"
+                )
                 last_error = e
         raise RuntimeError(f"All LLM providers failed to stream. Last error: {last_error}")

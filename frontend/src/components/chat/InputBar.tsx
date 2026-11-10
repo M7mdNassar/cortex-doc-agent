@@ -23,8 +23,8 @@ export function InputBar({ onSend, isLoading }: { onSend: (m: string) => void; i
   };
 
   return (
-    <div className="absolute bottom-0 left-0 right-0 z-20 bg-slate-950 pt-4 pb-6 px-4">
-      <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950 to-transparent h-24 -top-24 pointer-events-none" />
+    <div className="absolute bottom-0 left-0 right-0 z-20 bg-slate-950 pt-8 pb-12 px-4">
+      <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950 to-transparent h-32 -top-32 pointer-events-none" />
 
       <div className="max-w-4xl mx-auto relative">
         <form onSubmit={handleSubmit} className="relative flex items-end gap-2 bg-white/5 border border-white/10 rounded-2xl p-2 shadow-lg focus-within:ring-2 focus-within:ring-teal-500/50 focus-within:border-teal-500/50 transition-all duration-300 backdrop-blur-xl">

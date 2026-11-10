@@ -33,8 +33,8 @@ class AnalystAgent:
 
         context = ""
         for i, chunk in enumerate(evidence.chunks):
-            context += f"[{i}] {chunk.document_id} (p.{chunk.page}): {chunk.text}\n\n"
-
+            doc_name = chunk.metadata.get("doc_name", "Unknown Document")
+            context += f"[{i}] Document: {doc_name} | Page: {chunk.page}: {chunk.text}\n\n"
         tools_desc = self.registry.get_available_tools_prompt()
 
         system = f"""You are an expert research analyst. Evaluate the context and use tools to answer the user's question.

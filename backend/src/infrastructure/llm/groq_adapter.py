@@ -1,13 +1,16 @@
 from collections.abc import AsyncGenerator
+
 import structlog
 from groq import AsyncGroq
 
 from src.core.config import settings
 from src.domain.ports.llm import LLMClient
 from src.domain.value_objects.token_budget import TokenBudget
+
 from .retry import async_retry
 
 logger = structlog.get_logger(__name__)
+
 
 class GroqAdapter(LLMClient):
     def __init__(self, model: str = "openai/gpt-oss-120b") -> None:
@@ -32,7 +35,9 @@ class GroqAdapter(LLMClient):
         )
         return response.choices[0].message.content or ""
 
-    async def stream(self, prompt: str, system: str, budget: TokenBudget) -> AsyncGenerator[str, None]:
+    async def stream(
+        self, prompt: str, system: str, budget: TokenBudget
+    ) -> AsyncGenerator[str, None]:
         stream = await self.client.chat.completions.create(
             messages=[
                 {"role": "system", "content": system},

@@ -7,22 +7,21 @@ import { InputBar } from "@/components/chat/InputBar";
 import { AgentPipeline } from "@/components/chat/AgentPipeline";
 import { EvidencePanel } from "@/components/chat/EvidencePanel";
 import { Citation } from "@/lib/api";
-import { AlertCircle, Sparkles, Plus } from "lucide-react";
+import { AlertCircle, Sparkles, Plus, Search, Brain } from "lucide-react";
 import { useChatHistory } from "@/providers/ChatProvider";
 
 export default function ChatPage() {
-  const { messages, sendMessage, isLoading, stage, error } = useChat();
+  const { messages, sendMessage, isLoading, stage, error, feedbackMessage } = useChat();
   const { activeId, createNewChat } = useChatHistory();
   const [activeCitation, setActiveCitation] = useState<Citation | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollIntoView({ behavior: "smooth" });
-  }, [messages, isLoading, stage]);
+  }, [messages, isLoading, stage, feedbackMessage]);
 
   return (
     <div className="flex flex-col h-full relative">
-      {/* Scrollable Area */}
       <div className="flex-1 overflow-y-auto p-4 sm:p-8">
         <div className="max-w-4xl mx-auto pb-[200px]">
 
@@ -49,7 +48,26 @@ export default function ChatPage() {
               {messages.map((msg) => (
                 <MessageBubble key={msg.id} message={msg} onCitationClick={setActiveCitation} />
               ))}
-              {isLoading && <AgentPipeline stage={stage} />}
+
+              {isLoading && (
+                <div className="flex flex-col items-center justify-center mb-8 animate-fade-in-up mt-8">
+                  <AgentPipeline stage={stage} />
+
+                  <div className="mt-4 min-h-[40px] flex items-center justify-center">
+                    {feedbackMessage ? (
+                      <div className="flex items-center gap-3 px-5 py-2.5 bg-slate-800/40 border border-slate-700/50 rounded-full max-w-2xl text-sm text-slate-300 shadow-lg backdrop-blur-sm">
+                        <Search className="w-4 h-4 text-teal-400 animate-pulse" />
+                        <span className="italic">{feedbackMessage}</span>
+                      </div>
+                    ) : stage === "analyzing" ? (
+                      <div className="flex items-center gap-3 px-5 py-2.5 bg-slate-800/40 border border-slate-700/50 rounded-full max-w-2xl text-sm text-slate-300 shadow-lg backdrop-blur-sm">
+                        <Brain className="w-4 h-4 text-teal-400 animate-pulse" />
+                        <span className="italic">Analyst is evaluating the evidence...</span>
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+              )}
             </>
           )}
 

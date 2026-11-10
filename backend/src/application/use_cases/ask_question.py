@@ -1,5 +1,7 @@
-from typing import AsyncGenerator
+from collections.abc import AsyncGenerator
+
 from src.application.agents.orchestrator.orchestrator import Orchestrator
+
 
 class AskQuestionUseCase:
     def __init__(self, orchestrator: Orchestrator):
