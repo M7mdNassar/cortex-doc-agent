@@ -1,3 +1,5 @@
+import asyncio
+
 from src.domain.entities.chunk import Chunk
 from src.domain.ports.reranker import Reranker
 
@@ -12,15 +14,12 @@ class CrossEncoderAdapter(Reranker):
         if not chunks:
             return []
 
-        # Create pairs for the cross-encoder
         pairs = [(query, chunk.text) for chunk in chunks]
 
-        # Predict scores
-        scores = self.model.predict(pairs)
+        # Run CPU-bound PyTorch in a thread to not block the event loop
+        scores = await asyncio.to_thread(self.model.predict, pairs)
 
-        # Attach scores to chunks and sort
         scored_chunks = list(zip(chunks, scores, strict=True))
         scored_chunks.sort(key=lambda x: x[1], reverse=True)
 
-        # Return top_k
         return [chunk for chunk, score in scored_chunks[:top_k]]

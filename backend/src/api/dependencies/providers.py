@@ -11,8 +11,10 @@ from src.application.agents.retriever.query_rewriter import QueryRewriter
 from src.application.agents.retriever.retriever_agent import RetrieverAgent
 from src.application.citations.verifier import CitationVerifier
 from src.application.tools.calculator import Calculator
+from src.application.tools.data_analysis import DataAnalysis
 from src.application.tools.document_comparison import DocumentComparison
 from src.application.tools.registry import ToolRegistry
+from src.application.tools.table_extractor import TableExtractor
 from src.application.use_cases.ask_question import AskQuestionUseCase
 from src.application.use_cases.delete_document import DeleteDocumentUseCase
 from src.application.use_cases.get_job_status import GetJobStatusUseCase
@@ -76,16 +78,16 @@ def get_job_status_uc(session: DBSession) -> GetJobStatusUseCase:
     return GetJobStatusUseCase(JobRepository(session))
 
 
-def get_ask_question_uc(session: DBSession) -> AskQuestionUseCase:
+def get_ask_question_uc() -> AskQuestionUseCase:
     rewriter = QueryRewriter(get_llm())
     retriever = RetrieverAgent(get_embedder(), get_vector_store(), get_reranker())
 
-    # Setup Tools
+    # Register all tools required by the PDF
     registry = ToolRegistry()
     registry.register(Calculator())
     registry.register(DocumentComparison())
-    # Table Extractor needs evidence, so it's registered dynamically in a real ReAct,
-    # but for our simplified tool loop, the Analyst prompt will handle context.
+    registry.register(TableExtractor())
+    registry.register(DataAnalysis())
 
     analyst = AnalystAgent(get_llm(), registry)
     answer = AnswerAgent(get_llm())

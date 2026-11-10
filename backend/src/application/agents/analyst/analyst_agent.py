@@ -1,5 +1,6 @@
 import json
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 
 import structlog
 
@@ -15,6 +16,10 @@ logger = structlog.get_logger(__name__)
 class AnalysisResult:
     has_enough_evidence: bool
     missing_info: str
+    follow_up_query: str = ""
+    accumulated_context: str = ""
+    conflict_detected: bool = False
+    used_tools: list[str] = field(default_factory=list)
 
 
 class AnalystAgent:
@@ -24,7 +29,7 @@ class AnalystAgent:
 
     async def analyze(self, question: str, evidence: EvidencePackage) -> AnalysisResult:
         if evidence.is_empty:
-            return AnalysisResult(False, "No documents found.")
+            return AnalysisResult(False, "No documents found.", follow_up_query=question)
 
         context = ""
         for i, chunk in enumerate(evidence.chunks):
@@ -32,54 +37,77 @@ class AnalystAgent:
 
         tools_desc = self.registry.get_available_tools_prompt()
 
-        system = f"""You are an expert research analyst. Evaluate if the provided context contains enough evidence to answer the user's question.
-You have access to the following tools to perform calculations or extract data:
-
+        system = f"""You are an expert research analyst. Evaluate the context and use tools to answer the user's question.
 {tools_desc}
 
-Output STRICT JSON only. You can either call a tool OR finish the analysis:
-To call a tool:
-{{"action": "tool_name", "parameters": {{...}}}}
+CRITICAL RULES:
+1. If the user asks for a calculation (percentage, average), you MUST call "calculator". NEVER do math yourself.
+2. If the user asks to "extract a table" or asks for "a table", you MUST call "table_extractor".
+3. If the user asks to "compare" or "contrast" documents, methodologies, or models, you MUST call "document_comparison".
+4. If the user asks to "analyze" or find trends, averages, or statistics, you MUST call "data_analysis".
+5. If the context truly lacks the information, finish with has_enough_evidence: false.
 
-To finish:
-{{"action": "finish", "has_enough_evidence": true/false, "missing_info": "string (if false)"}}
+Output ONLY a JSON object. No markdown, no explanation.
+Schema:
+{{
+  "action": "string (name of the tool, or 'finish')",
+  "parameters": {{ "object (optional, depends on the tool)" }},
+  "has_enough_evidence": "boolean (only if action is 'finish')",
+  "missing_info": "string (only if action is 'finish' and has_enough_evidence is false)",
+  "follow_up_query": "string (only if action is 'finish' and has_enough_evidence is false)"
+}}
 """
 
         prompt = f"Question: {question}\n\nContext:\n{context}"
+        accumulated_context = ""
+        used_tools = []
 
-        # Max 3 loops to prevent infinite tool calling
-        for _iteration in range(3):
-            budget = TokenBudget(max_tokens=300)
+        for iteration in range(3):
+            budget = TokenBudget(max_tokens=1000)
             try:
                 response = await self.llm.generate(prompt, system, budget)
-                clean_json = response.replace("```json", "").replace("```", "").strip()
-                data = json.loads(clean_json)
 
+                if not response or not response.strip():
+                    raise ValueError("Empty LLM response")
+
+                match = re.search(r"\{.*\}", response, re.DOTALL)
+                clean_json = match.group(0) if match else response.strip()
+                data = json.loads(clean_json)
                 action = data.get("action")
+
+                logger.info(f"Analyst LLM Decision: {action}")
 
                 if action == "finish":
                     return AnalysisResult(
                         has_enough_evidence=data.get("has_enough_evidence", False),
                         missing_info=data.get("missing_info", ""),
+                        follow_up_query=data.get("follow_up_query", ""),
+                        accumulated_context=accumulated_context,
+                        conflict_detected=data.get("conflict_detected", False),
+                        used_tools=used_tools,
                     )
 
-                # Execute Tool
                 tool = self.registry.get(action)
                 if tool:
                     params = data.get("parameters", {})
-                    logger.info(f"Analyst executing tool: {action} with {params}")
-                    tool_result = await tool.execute(**params)
+                    params["context"] = context
 
-                    # Append tool result to prompt for the next iteration
-                    prompt += f"\n\nTool Result ({action}): {tool_result}\nWhat is your next step?"
+                    logger.info(f"Analyst executing tool: {action}")
+                    tool_result = await tool.execute(**params)
+                    result_str = f"\n[Tool Result - {action}]: {tool_result}\n"
+                    prompt += result_str
+                    accumulated_context += result_str
+                    used_tools.append(action)
                 else:
-                    prompt += (
-                        f"\n\nError: Tool '{action}' not found. Please finish or use a valid tool."
-                    )
+                    prompt += f"\n\nError: Tool '{action}' not found."
 
             except Exception as e:
-                logger.error(f"Analyst loop failed: {e}")
+                logger.error(f"Analyst loop failed on iteration {iteration}. Error: {e}")
                 break
 
-        # Fallback if loop exhausts
-        return AnalysisResult(False, "Analysis failed to conclude.")
+        return AnalysisResult(
+            False,
+            "Analysis failed to conclude.",
+            accumulated_context=accumulated_context,
+            used_tools=used_tools,
+        )

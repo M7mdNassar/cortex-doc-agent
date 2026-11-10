@@ -9,7 +9,9 @@ class Chunker:
         self.chunk_size = chunk_size
         self.overlap = overlap
 
-    def chunk(self, doc_id: DocumentId, elements: list[ParsedElement]) -> list[Chunk]:
+    def chunk(
+        self, doc_id: DocumentId, doc_name: str, elements: list[ParsedElement]
+    ) -> list[Chunk]:
         chunks = []
         for el in elements:
             # Tables are never split
@@ -21,17 +23,18 @@ class Chunker:
                         text=el.text,
                         page=el.page,
                         section=el.section,
+                        metadata={"doc_name": doc_name},
                     )
                 )
                 continue
 
-            # Basic character-based splitting (In production, use tiktoken or LangChain)
+            # Basic character-based splitting
             words = el.text.split()
             current_chunk_words = []
 
             for word in words:
                 current_chunk_words.append(word)
-                if len(current_chunk_words) >= (self.chunk_size // 4):  # rough word/token ratio
+                if len(current_chunk_words) >= (self.chunk_size // 4):
                     chunks.append(
                         Chunk(
                             id=ChunkId.generate(),
@@ -39,9 +42,9 @@ class Chunker:
                             text=" ".join(current_chunk_words),
                             page=el.page,
                             section=el.section,
+                            metadata={"doc_name": doc_name},
                         )
                     )
-                    # Keep overlap
                     current_chunk_words = current_chunk_words[-int(self.overlap // 4) :]
 
             if current_chunk_words:
@@ -52,6 +55,7 @@ class Chunker:
                         text=" ".join(current_chunk_words),
                         page=el.page,
                         section=el.section,
+                        metadata={"doc_name": doc_name},
                     )
                 )
         return chunks

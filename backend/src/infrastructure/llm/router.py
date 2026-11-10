@@ -1,25 +1,23 @@
 from collections.abc import AsyncGenerator
-
 import structlog
 
 from src.domain.ports.llm import LLMClient
 from src.domain.value_objects.token_budget import TokenBudget
-
 from .groq_adapter import GroqAdapter
 
 logger = structlog.get_logger(__name__)
 
-
 class LLMRouter(LLMClient):
     """
-    Routes LLM requests.
-    In v1, we primarily use Groq. If Groq fails, we can add Cerebras here.
+    Routes LLM requests across multiple models.
+    If one model hits a rate limit (429), it falls back to the next.
     """
 
     def __init__(self) -> None:
         self.providers: list[LLMClient] = [
-            GroqAdapter(),
-            # CerebrasAdapter(), # Will be added later
+            GroqAdapter(model="openai/gpt-oss-120b"),
+            GroqAdapter(model="qwen/qwen3.8-27b"),
+            GroqAdapter(model="llama-3.1-8b-instant"),
         ]
 
     async def generate(self, prompt: str, system: str, budget: TokenBudget) -> str:
@@ -28,7 +26,7 @@ class LLMRouter(LLMClient):
             try:
                 return await provider.generate(prompt, system, budget)
             except Exception as e:
-                logger.warning(f"Provider {provider.__class__.__name__} failed: {e}")
+                logger.warning(f"Provider {getattr(provider, 'model', 'Unknown')} failed: {e}")
                 last_error = e
         raise RuntimeError(f"All LLM providers failed. Last error: {last_error}")
 
@@ -40,8 +38,8 @@ class LLMRouter(LLMClient):
             try:
                 async for token in provider.stream(prompt, system, budget):
                     yield token
-                return  # Success
+                return
             except Exception as e:
-                logger.warning(f"Provider {provider.__class__.__name__} stream failed: {e}")
+                logger.warning(f"Provider {getattr(provider, 'model', 'Unknown')} stream failed: {e}")
                 last_error = e
         raise RuntimeError(f"All LLM providers failed to stream. Last error: {last_error}")

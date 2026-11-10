@@ -1,4 +1,5 @@
 import json
+import re
 
 import structlog
 
@@ -14,21 +15,27 @@ class QueryRewriter:
         self.llm = llm
 
     async def rewrite(self, query: str) -> RewrittenQuery:
-        system = """You are a search query optimizer. Rewrite the user's question to be optimal for vector search.
-You must also extract any metadata filters explicitly mentioned by the user.
-Output STRICT JSON only:
+        system = """You are a search query optimizer.
+Rewrite the user's question to be optimal for vector search.
+Output ONLY a JSON object with the exact keys:
 {
   "query": "rewritten query string",
-  "filters": {"doc_name": "paper.pdf", "section": "Chapter 4"}
+  "filters": {}
 }
-If no filters are mentioned, return an empty object for "filters"."""
+Do not include markdown or explanations."""
 
         prompt = f"Question: {query}"
-        budget = TokenBudget(max_tokens=150)
+        budget = TokenBudget(max_tokens=500)
 
         try:
             response = await self.llm.generate(prompt, system, budget)
-            clean_json = response.replace("```json", "").replace("```", "").strip()
+
+            if not response or not response.strip():
+                raise ValueError("Empty LLM response")
+
+            match = re.search(r"\{.*\}", response, re.DOTALL)
+            clean_json = match.group(0) if match else response.strip()
+
             data = json.loads(clean_json)
             return RewrittenQuery(query=data.get("query", query), filters=data.get("filters", {}))
         except Exception as e:

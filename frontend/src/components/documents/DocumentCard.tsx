@@ -8,30 +8,21 @@ export function DocumentCard({ doc }: { doc: Document }) {
   const { mutate: deleteDoc, isPending: isDeleting } = useDeleteDocument();
 
   return (
-    <div className="group flex items-center justify-between p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl hover:shadow-lg hover:border-teal-100 dark:hover:border-teal-900/50 transition-all duration-300 animate-fade-in">
-      <div className="flex items-center gap-4 overflow-hidden">
-        <div className="p-3 bg-gradient-to-br from-slate-50 to-slate-100 dark:from-slate-800 dark:to-slate-800/50 rounded-xl shrink-0 group-hover:scale-105 transition-transform">
-          <FileText className="w-6 h-6 text-teal-600 dark:text-teal-400" />
+    <div className="group flex items-center justify-between p-4 bg-white/5 border border-white/10 rounded-2xl hover:bg-white/10 hover:border-teal-500/30 transition-all duration-300 animate-fade-in-up backdrop-blur-sm">
+      <div className="flex items-center gap-5 overflow-hidden">
+        <div className="p-3.5 bg-slate-800 rounded-xl shrink-0 group-hover:scale-105 transition-transform border border-white/5">
+          <FileText className="w-6 h-6 text-teal-400" />
         </div>
         <div className="truncate">
-          <p className="font-semibold text-slate-900 dark:text-slate-100 truncate text-sm">
-            {doc.name}
-          </p>
-          <p className="text-xs text-slate-500 mt-1 font-mono">
-            ID: {doc.id.slice(0, 8)}...
-          </p>
+          <p className="font-semibold text-slate-200 truncate text-sm">{doc.name}</p>
+          <p className="text-xs text-slate-500 mt-1 font-mono bg-slate-800/50 inline-block px-2 py-0.5 rounded-md border border-white/5">ID: {doc.id.slice(0, 8)}...</p>
         </div>
       </div>
 
-      <div className="flex items-center gap-4 shrink-0">
+      <div className="flex items-center gap-6 shrink-0">
         <IngestionStatusBadge status={doc.status} />
-        <Button
-          variant="ghost"
-          size="icon"
-          className="text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 rounded-xl"
-          onClick={() => deleteDoc(doc.id)}
-          disabled={isDeleting}
-        >
+        <div className="w-px h-8 bg-white/10" />
+        <Button variant="ghost" size="icon" className="text-slate-500 hover:text-red-400 hover:bg-red-500/10 rounded-xl transition-colors" onClick={() => deleteDoc(doc.id)} disabled={isDeleting}>
           {isDeleting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
         </Button>
       </div>

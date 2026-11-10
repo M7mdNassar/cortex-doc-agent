@@ -10,57 +10,34 @@ export function UploadDropzone() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { mutate: upload, isPending } = useUploadDocument();
 
-  const handleFile = (file: File) => {
-    if (!file) return;
-    upload(file);
-  };
-
-  const onDrop = (e: React.DragEvent) => {
-    e.preventDefault();
-    setIsDragging(false);
-    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      handleFile(e.dataTransfer.files[0]);
-    }
-  };
+  const handleFile = (file: File) => { if (file) upload(file); };
 
   return (
     <div
       onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
       onDragLeave={() => setIsDragging(false)}
-      onDrop={onDrop}
+      onDrop={(e) => { e.preventDefault(); setIsDragging(false); if (e.dataTransfer.files?.length) handleFile(e.dataTransfer.files[0]); }}
       onClick={() => fileInputRef.current?.click()}
       className={cn(
-        "relative flex flex-col items-center justify-center w-full h-56 border-2 border-dashed rounded-2xl cursor-pointer transition-all duration-300 overflow-hidden group bg-white dark:bg-slate-900/50 shadow-sm hover:shadow-md",
-        isDragging
-          ? "border-teal-500 bg-teal-50/80 dark:bg-teal-900/20 scale-[1.02]"
-          : "border-slate-300 hover:border-teal-400 dark:border-slate-700",
+        "relative flex flex-col items-center justify-center w-full h-56 border-2 border-dashed rounded-2xl cursor-pointer transition-all duration-300 group bg-slate-900/30",
+        isDragging ? "border-teal-400 bg-teal-500/10 scale-[1.02] shadow-[0_0_20px_rgba(20,184,166,0.2)]" : "border-white/10 hover:border-teal-500/50 hover:bg-white/5",
         isPending && "opacity-50 pointer-events-none"
       )}
     >
-      <input
-        type="file"
-        ref={fileInputRef}
-        className="hidden"
-        accept=".pdf,.docx,.txt,.md"
-        onChange={(e) => {
-          if (e.target.files?.length) handleFile(e.target.files[0]);
-        }}
-      />
+      <input type="file" ref={fileInputRef} className="hidden" accept=".pdf,.docx,.txt,.md" onChange={(e) => { if (e.target.files?.length) handleFile(e.target.files[0]); }} />
 
       {isPending ? (
-        <div className="flex flex-col items-center text-teal-600 animate-pulse">
+        <div className="flex flex-col items-center text-teal-400 animate-pulse">
           <Loader2 className="w-12 h-12 mb-4 animate-spin" />
           <p className="text-sm font-semibold tracking-wide">Uploading document...</p>
         </div>
       ) : (
-        <div className="flex flex-col items-center text-slate-500 z-10">
-          <div className="p-4 bg-teal-50 dark:bg-slate-800 rounded-2xl shadow-sm mb-5 group-hover:scale-110 transition-transform duration-300 group-hover:-translate-y-1">
-            <UploadCloud className="w-8 h-8 text-teal-600 dark:text-teal-400" />
+        <div className="flex flex-col items-center text-slate-400 z-10">
+          <div className="p-4 bg-teal-500/10 rounded-2xl shadow-sm mb-5 group-hover:scale-110 group-hover:-translate-y-1 transition-transform duration-300">
+            <UploadCloud className="w-8 h-8 text-teal-400" />
           </div>
-          <p className="text-base font-semibold text-slate-800 dark:text-slate-200">
-            Click to upload or drag and drop
-          </p>
-          <p className="text-sm text-slate-400 mt-2 font-medium">PDF, DOCX, TXT, or MD (max 50MB)</p>
+          <p className="text-base font-semibold text-slate-200">Click to upload or drag and drop</p>
+          <p className="text-sm text-slate-500 mt-2 font-medium">PDF, DOCX, TXT, or MD (max 50MB)</p>
         </div>
       )}
     </div>

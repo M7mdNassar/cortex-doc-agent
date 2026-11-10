@@ -9,21 +9,29 @@ logger = structlog.get_logger(__name__)
 
 class CitationVerifier:
     def __init__(self) -> None:
-        # Matches [doc_1234, p. 12] or [doc_1234, p.12]
-        self.pattern = re.compile(r"\[(doc_[a-fA-F0-9]+),\s*p\.\s*(\d+)\]")
+        # Matches [sample.pdf, p. 12], 【sample.pdf, p. 12】, etc.
+        self.pattern = re.compile(r"[\[【]\s*([^,]+?)\s*,\s*p\.\s*(\d+)\s*[\]】]")
 
     def verify_and_fix(self, answer: str, evidence: EvidencePackage) -> str:
-        """Ensures all citations in the answer map to a real chunk. Strips invalid ones."""
-        valid_citations = {(str(chunk.document_id), chunk.page) for chunk in evidence.chunks}
-
         def replace_match(match: re.Match[str]) -> str:
-            doc_id = match.group(1)
+            doc_identifier = match.group(1).strip()
             page = int(match.group(2))
-            if (doc_id, page) in valid_citations:
-                return match.group(0)  # Valid, keep it
-            else:
-                logger.warning(f"Hallucinated citation stripped: {match.group(0)}")
-                return ""  # Strip invalid citation
 
-        verified_answer = self.pattern.sub(replace_match, answer)
-        return verified_answer
+            # Find the exact chunk in the evidence
+            for chunk in evidence.chunks:
+                c_name = chunk.metadata.get("doc_name", "Unknown")
+                c_id = str(chunk.document_id)
+
+                # Robust matching (handles truncation and casing)
+                if (
+                    doc_identifier.lower() in c_name.lower()
+                    or c_name.lower() in doc_identifier.lower()
+                    or doc_identifier == c_id
+                ) and chunk.page == page:
+                    # Return the clean text, no markdown links!
+                    return f"[{c_name}, p. {page}]"
+
+            logger.warning(f"Hallucinated citation stripped: {match.group(0)}")
+            return ""  # Strip invalid citation
+
+        return self.pattern.sub(replace_match, answer)

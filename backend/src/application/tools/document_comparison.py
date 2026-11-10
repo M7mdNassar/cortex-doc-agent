@@ -27,4 +27,6 @@ class DocumentComparison(Tool):
 
     async def execute(self, **kwargs: Any) -> str:
         aspect = kwargs.get("aspect", "")
-        return f"Please analyze the provided context to compare the documents specifically regarding: {aspect}."
+        context = kwargs.get("context", "")
+        # Returning the context along with the instruction forces the LLM to look at the data
+        return f"Here is the context to compare based on '{aspect}':\n\n{context}"

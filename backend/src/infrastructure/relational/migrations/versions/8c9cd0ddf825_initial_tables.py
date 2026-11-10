@@ -1,8 +1,8 @@
 """initial tables
 
-Revision ID: 158962a00ee8
+Revision ID: 8c9cd0ddf825
 Revises:
-Create Date: 2026-11-07 14:15:05.043588
+Create Date: 2026-11-09 11:38:34.490578
 
 """
 
@@ -12,7 +12,7 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "158962a00ee8"
+revision: str = "8c9cd0ddf825"
 down_revision: str | None = None
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None

@@ -1,4 +1,4 @@
-# NLP Doc Agent
+# Cortex AI
 
 A production-grade, evidence-first document question-answering system. Upload PDF, Word, plain-text, or Markdown documents and ask questions in natural language. Answers are generated through a deterministic multi-agent pipeline and are grounded in document evidence with precise page and document citations.
 

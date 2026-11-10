@@ -16,6 +16,7 @@ from .schema import (
     DENSE_VECTOR_NAME,
     PAYLOAD_ACCESS_TAGS,
     PAYLOAD_DOC_ID,
+    PAYLOAD_DOC_NAME,
     PAYLOAD_PAGE,
     SPARSE_VECTOR_NAME,
 )
@@ -33,7 +34,6 @@ class QdrantAdapter(VectorStore):
         dense_vectors: list[list[float]],
         sparse_vectors: list[DomainSparseVector],
     ) -> None:
-        # Explicit validation to catch mismatches early
         if len(chunks) != len(dense_vectors) or len(chunks) != len(sparse_vectors):
             raise ValueError("Lists must have equal lengths")
 
@@ -42,7 +42,6 @@ class QdrantAdapter(VectorStore):
 
         points = []
         for chunk, dense, sparse in zip(chunks, dense_vectors, sparse_vectors, strict=True):
-            # Qdrant requires valid UUIDs or integers. We strip the "chunk_" prefix.
             safe_point_id = str(chunk.id).replace("chunk_", "")
 
             points.append(
@@ -55,13 +54,14 @@ class QdrantAdapter(VectorStore):
                         ),
                     },
                     payload={
-                        "chunk_id": str(chunk.id),  # Save the original ID in payload
+                        "chunk_id": str(chunk.id),
                         PAYLOAD_DOC_ID: str(chunk.document_id),
+                        PAYLOAD_DOC_NAME: chunk.metadata.get("doc_name", "unknown.pdf"),
                         PAYLOAD_PAGE: chunk.page,
                         "section": chunk.section,
                         "text": chunk.text,
                         "parent_id": chunk.parent_id,
-                        PAYLOAD_ACCESS_TAGS: [],
+                        PAYLOAD_ACCESS_TAGS: chunk.metadata.get("access_tags", []),
                     },
                 )
             )
@@ -85,6 +85,12 @@ class QdrantAdapter(VectorStore):
                         key=PAYLOAD_DOC_ID, match=models.MatchValue(value=filters["doc_id"])
                     )
                 )
+            if "doc_name" in filters:
+                must_conditions.append(
+                    models.FieldCondition(
+                        key=PAYLOAD_DOC_NAME, match=models.MatchText(text=filters["doc_name"])
+                    )
+                )
             if "page" in filters:
                 must_conditions.append(
                     models.FieldCondition(
@@ -101,7 +107,6 @@ class QdrantAdapter(VectorStore):
             if must_conditions:
                 qdrant_filter = models.Filter(must=must_conditions)
 
-        # Convert domain SparseVector to Qdrant SparseVector for the query
         qdrant_sparse_query = models.SparseVector(
             indices=query_sparse.indices, values=query_sparse.values
         )
@@ -117,7 +122,7 @@ class QdrantAdapter(VectorStore):
                         filter=qdrant_filter,
                     ),
                     models.Prefetch(
-                        query=qdrant_sparse_query,  # Use converted vector
+                        query=qdrant_sparse_query,
                         using=SPARSE_VECTOR_NAME,
                         limit=limit,
                         filter=qdrant_filter,
@@ -134,7 +139,6 @@ class QdrantAdapter(VectorStore):
         chunks = []
         for point in response.points:
             payload = point.payload or {}
-            # Restore the original ChunkId from the payload
             original_chunk_id = payload.get("chunk_id", f"chunk_{point.id}")
 
             chunks.append(
@@ -145,6 +149,10 @@ class QdrantAdapter(VectorStore):
                     page=int(payload.get(PAYLOAD_PAGE, 0)),
                     section=payload.get("section"),
                     parent_id=payload.get("parent_id"),
+                    metadata={
+                        "doc_name": payload.get(PAYLOAD_DOC_NAME, "unknown.pdf"),
+                        "access_tags": payload.get(PAYLOAD_ACCESS_TAGS, []),
+                    },
                 )
             )
 

@@ -4,26 +4,35 @@
 
 @layer base {
   :root {
-    --background: 0 0% 100%;
-    --foreground: 222.2 84% 4.9%;
-    --card: 0 0% 100%;
-    --card-foreground: 222.2 84% 4.9%;
-    --popover: 0 0% 100%;
-    --popover-foreground: 222.2 84% 4.9%;
-    /* TEAL PRIMARY */
-    --primary: 173 80% 36%;
-    --primary-foreground: 210 40% 98%;
-    --secondary: 210 40% 96.1%;
-    --secondary-foreground: 222.2 47.4% 11.2%;
-    --muted: 210 40% 96.1%;
-    --muted-foreground: 215.4 16.3% 46.9%;
-    --accent: 173 80% 36%;
-    --accent-foreground: 222.2 47.4% 11.2%;
-    --destructive: 0 84.2% 60.2%;
-    --destructive-foreground: 210 40% 98%;
-    --border: 214.3 31.8% 91.4%;
-    --input: 214.3 31.8% 91.4%;
-    --ring: 173 80% 36%;
+    /* Deep Teal Theme */
+    --background: 180 50% 5%; /* Very dark teal */
+    --foreground: 0 0% 100%; /* White text */
+
+    --card: 180 40% 8%;
+    --card-foreground: 0 0% 100%;
+
+    --popover: 180 40% 8%;
+    --popover-foreground: 0 0% 100%;
+
+    --primary: 173 80% 40%; /* Vibrant Teal */
+    --primary-foreground: 0 0% 100%;
+
+    --secondary: 180 30% 15%;
+    --secondary-foreground: 0 0% 100%;
+
+    --muted: 180 30% 15%;
+    --muted-foreground: 180 20% 65%;
+
+    --accent: 173 80% 40%;
+    --accent-foreground: 0 0% 100%;
+
+    --destructive: 0 62.8% 30.6%;
+    --destructive-foreground: 0 0% 100%;
+
+    --border: 180 30% 15%;
+    --input: 180 30% 15%;
+    --ring: 173 80% 40%;
+
     --radius: 0.75rem;
   }
 }
@@ -35,5 +44,22 @@
   body {
     background-color: hsl(var(--background));
     color: hsl(var(--foreground));
+    background-image: radial-gradient(circle at 50% 0%, hsl(180 40% 10%) 0%, hsl(180 50% 5%) 50%);
+    background-attachment: fixed;
+  }
+
+  /* Custom Scrollbar for Dark Theme */
+  ::-webkit-scrollbar {
+    width: 8px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: hsl(180 30% 20%);
+    border-radius: 4px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: hsl(173 80% 40%);
   }
 }

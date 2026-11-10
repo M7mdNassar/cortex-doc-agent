@@ -12,6 +12,7 @@ from src.domain.value_objects.sparse_vector import SparseVector
 from src.infrastructure.parsers.factory import parser_factory
 
 from .chunker import Chunker
+from .cleaner import TextCleaner
 
 logger = structlog.get_logger(__name__)
 
@@ -29,7 +30,7 @@ class IngestionPipeline:
         self.vector_store = vector_store
         self.embedder = embedder
         self.chunker = Chunker()
-        # BM25 sparse embedding model
+        self.cleaner = TextCleaner()
         self.sparse_model = SparseTextEmbedding(model_name="Qdrant/bm25")
 
     async def run(self, doc_id: DocumentId, file_path: str) -> None:
@@ -39,24 +40,26 @@ class IngestionPipeline:
             return
 
         try:
-            # 1. Update Status: PARSING
             doc.mark_parsing()
             await self.doc_repo.save(doc)
 
-            # 2. Parse
+            # 1. Parse
             path = Path(file_path)
             parser = parser_factory.get_parser(doc.file_type)
-            elements = await parser.parse(path)  # Type is now list[ParsedElement]
+            raw_elements = await parser.parse(path)
 
-            # 3. Update Status: EMBEDDING
+            # 2. Clean
+            elements = self.cleaner.clean(raw_elements)
+
+            # 3. Embedding status
             page_count = max([e.page for e in elements]) if elements else 1
             doc.mark_embedding(page_count)
             await self.doc_repo.save(doc)
 
             # 4. Chunk
-            chunks = self.chunker.chunk(doc_id, elements)
+            chunks = self.chunker.chunk(doc_id, doc.name, elements)
 
-            # 5. Embed (Dense & Sparse)
+            # 5. Embed
             texts = [c.text for c in chunks]
             dense_vectors = await self.embedder.embed_documents(texts)
 
@@ -70,7 +73,7 @@ class IngestionPipeline:
             await self.chunk_repo.save_batch(chunks)
             await self.vector_store.upsert(chunks, dense_vectors, sparse_vectors)
 
-            # 7. Update Status: INDEXED
+            # 7. Mark Indexed
             doc.mark_indexed()
             await self.doc_repo.save(doc)
 

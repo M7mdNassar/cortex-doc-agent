@@ -1,6 +1,6 @@
 from typing import Final
 
-APP_NAME: Final[str] = "NLP Doc Chat"
+APP_NAME: Final[str] = "Cortex AI"
 API_V1_PREFIX: Final[str] = "/api/v1"
 
 # Token limits and budgets
