@@ -56,9 +56,7 @@ class ChunkRepository(IChunkRepository):
                     metadata={
                         "doc_name": doc_model.name,
                         "access_tags": (
-                            doc_model.access_tags.split(",")
-                            if doc_model.access_tags
-                            else []
+                            doc_model.access_tags.split(",") if doc_model.access_tags else []
                         ),
                         "is_table": False,
                     },

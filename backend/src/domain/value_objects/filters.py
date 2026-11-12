@@ -1,40 +1,19 @@
-"""Central schema for retrieval filters.
-
-This module is the single source of truth for what filter keys the system
-supports. Both the QueryRewriter (which tells the LLM what filters exist)
-and the QdrantAdapter (which applies them) MUST reference these definitions.
-
-If you ever need to add a new filter key:
-1. Add it to FilterDict below.
-2. That's it — QueryRewriter and QdrantAdapter pick it up automatically.
-"""
-
 from typing import Any, TypedDict
 
 
 class FilterDict(TypedDict, total=False):
-    """The allowed filter keys for hybrid search.
-
-    All keys are optional. An empty dict means "no filtering — search everything".
-    """
-
-    doc_id: str  # Exact document ID, e.g. "doc_abc123"
-    doc_name: str  # Single document filename, e.g. "report.pdf"
-    doc_names: list[str]  # Multi-document filter, e.g. ["a.pdf", "b.pdf"]
-    page: int  # Page number, e.g. 5
-    access_tags: list[str]  # Permission tags, e.g. ["public", "finance"]
+    doc_id: str
+    doc_name: str
+    doc_names: list[str]
+    page: int
+    access_tags: list[str]
 
 
-# Set of allowed keys, used for validation and logging.
 ALLOWED_FILTER_KEYS: frozenset[str] = frozenset(FilterDict.__annotations__.keys())
 
 
 def sanitize_filters(raw: Any) -> dict[str, Any]:
-    """Drop unknown keys, empty values, and coerce types.
-
-    Defends against a hallucinating LLM that invents filter keys or types.
-    Returns a plain dict compatible with FilterDict.
-    """
+    """Drop unknown keys, empty values, and coerce types."""
     if not isinstance(raw, dict):
         return {}
 
@@ -42,25 +21,27 @@ def sanitize_filters(raw: Any) -> dict[str, Any]:
     for key, value in raw.items():
         if key not in ALLOWED_FILTER_KEYS:
             continue
-        if value is None or value == "" or value == []:
-            continue
-
-        if key == "page":
-            try:
-                clean[key] = int(value)
-            except (TypeError, ValueError):
-                continue
-        elif key == "access_tags":
-            if isinstance(value, list):
-                tags = [str(t) for t in value if t]
-                if tags:
-                    clean[key] = tags
-        elif key == "doc_names":
-            if isinstance(value, list):
-                names = [str(n).strip() for n in value if n and str(n).strip()]
-                if names:
-                    clean[key] = names
-        else:
-            clean[key] = str(value)
+        sanitized = _sanitize_value(key, value)
+        if sanitized is not None:
+            clean[key] = sanitized
 
     return clean
+
+
+def _sanitize_value(key: str, value: Any) -> Any:
+    if value is None or value == "" or value == []:
+        return None
+
+    if key == "page":
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return None
+
+    if key == "access_tags" or key == "doc_names":
+        if isinstance(value, list):
+            items = [str(v).strip() for v in value if v and str(v).strip()]
+            return items if items else None
+        return None
+
+    return str(value)

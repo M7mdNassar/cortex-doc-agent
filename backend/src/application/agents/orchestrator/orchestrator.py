@@ -38,14 +38,14 @@ class State(Enum):
 
 class Orchestrator:
     def __init__(
-        self,
-        rewriter: QueryRewriter,
-        retriever: RetrieverAgent,
-        analyst: AnalystAgent,
-        answer_agent: AnswerAgent,
-        verifier: CitationVerifier,
-        doc_repo: DocumentRepository | None = None,
-        conv_repo: ConversationRepository | None = None,
+            self,
+            rewriter: QueryRewriter,
+            retriever: RetrieverAgent,
+            analyst: AnalystAgent,
+            answer_agent: AnswerAgent,
+            verifier: CitationVerifier,
+            doc_repo: DocumentRepository | None = None,
+            conv_repo: ConversationRepository | None = None,
     ):
         self.rewriter = rewriter
         self.retriever = retriever
@@ -55,13 +55,7 @@ class Orchestrator:
         self.doc_repo = doc_repo
         self.conv_repo = conv_repo
 
-    # ------------------------------------------------------------------ #
-    # Helpers                                                            #
-    # ------------------------------------------------------------------ #
-
     def _is_chitchat(self, question: str) -> bool:
-        """Strict greeting-only check. No length heuristics — those
-        misclassified valid short RAG queries like 'BERT accuracy'."""
         return bool(_CHITCHAT_PATTERN.match(question.strip()))
 
     async def _get_available_docs(self) -> list[str] | None:
@@ -82,17 +76,12 @@ class Orchestrator:
             conv = await self.conv_repo.get(conversation_id)
             if not conv:
                 return []
-            return [
-                {"role": m.role, "content": m.content}
-                for m in conv.messages[-8:]
-            ]
+            return [{"role": m.role, "content": m.content} for m in conv.messages[-8:]]
         except Exception as e:
             logger.warning(f"Failed to load conversation: {e}")
             return []
 
-    async def _save_turn(
-        self, conversation_id: str, user_msg: str, assistant_msg: str
-    ) -> None:
+    async def _save_turn(self, conversation_id: str, user_msg: str, assistant_msg: str) -> None:
         if not self.conv_repo:
             return
         try:
@@ -109,14 +98,55 @@ class Orchestrator:
     def _sse(event: str, data: dict[str, Any]) -> str:
         return f"event: {event}\ndata: {json.dumps(data)}\n\n"
 
-    # ------------------------------------------------------------------ #
-    # Main pipeline                                                      #
-    # ------------------------------------------------------------------ #
+    def _build_followup_query(self, question: str, analysis: Any) -> str:
+        if analysis.follow_up_query:
+            return analysis.follow_up_query
+        if analysis.missing_info and "fail" not in analysis.missing_info.lower():
+            return f"{question} {analysis.missing_info}"
+        return ""
+
+    def _build_citations(self, evidence: EvidencePackage) -> list[Citation]:
+        if evidence.is_empty:
+            return []
+        return [
+            Citation(
+                document_id=chunk.document_id,
+                document_name=chunk.metadata.get("doc_name", "Unknown Document"),
+                chunk_id=chunk.id,
+                page=chunk.page,
+                quote=chunk.text,
+                section=chunk.section,
+            )
+            for chunk in evidence.chunks
+        ]
+
+    def _build_metadata(
+            self,
+            conversation_id: str,
+            citations: list[Citation],
+            tools_used: set[str],
+            evidence_count: int,
+    ) -> dict[str, Any]:
+        return {
+            "conversation_id": conversation_id,
+            "citations": [
+                {
+                    "doc_id": str(c.document_id),
+                    "doc_name": c.document_name,
+                    "page": c.page,
+                    "section": c.section,
+                    "chunk_id": str(c.chunk_id),
+                    "quote": c.quote,
+                }
+                for c in citations
+            ],
+            "tools_used": list(tools_used),
+            "evidence_count": evidence_count,
+        }
 
     async def process_stream(
-        self, question: str, conversation_id: str | None = None
+            self, question: str, conversation_id: str | None = None
     ) -> AsyncGenerator[str, None]:
-        # Ensure a conversation ID exists for this turn.
         if not conversation_id:
             conversation_id = f"conv_{uuid.uuid4().hex}"
 
@@ -125,53 +155,20 @@ class Orchestrator:
                 yield chunk
         except Exception as e:
             logger.exception("Chat stream failed")
-            yield self._sse(
-                "error",
-                {"message": str(e), "recoverable": False},
-            )
+            yield self._sse("error", {"message": str(e), "recoverable": False})
             yield self._sse(
                 "metadata",
-                {
-                    "conversation_id": conversation_id,
-                    "citations": [],
-                    "tools_used": [],
-                    "evidence_count": 0,
-                },
+                self._build_metadata(conversation_id, [], set(), 0),
             )
 
     async def _process_stream_inner(
-        self, question: str, conversation_id: str
+            self, question: str, conversation_id: str
     ) -> AsyncGenerator[str, None]:
-        # ==========================================
-        # 1. FAST-PATH (strict greetings only)
-        # ==========================================
         if self._is_chitchat(question):
-            logger.info(f"Chit-chat detected: '{question}'. Bypassing RAG.")
-            yield self._sse("state", {"state": "answering"})
-
-            full_answer = ""
-            async for token in self.answer_agent.stream(
-                question, EvidencePackage(), ""
-            ):
-                full_answer += token
-                yield self._sse("token", {"token": token})
-
-            await self._save_turn(conversation_id, question, full_answer)
-
-            yield self._sse(
-                "metadata",
-                {
-                    "conversation_id": conversation_id,
-                    "citations": [],
-                    "tools_used": [],
-                    "evidence_count": 0,
-                },
-            )
+            async for chunk in self._handle_chitchat(question, conversation_id):
+                yield chunk
             return
 
-        # ==========================================
-        # 2. RAG PIPELINE (3-agent workflow)
-        # ==========================================
         yield self._sse("state", {"state": "retrieving"})
 
         history = await self._load_history(conversation_id)
@@ -179,35 +176,32 @@ class Orchestrator:
 
         evidence = EvidencePackage()
         analysis_context = ""
-        max_loops = 2
-        loop_count = 0
-        current_query = question
-        filters: dict[str, Any] = {}
         all_used_tools: set[str] = set()
+        current_query = question
+        resolved_question = question
+        filters: dict[str, Any] = {}
 
-        while loop_count < max_loops:
+        for loop_count in range(2):
             if loop_count == 0:
                 rewritten = await self.rewriter.rewrite(
-                    question,
-                    available_docs=available_docs,
-                    history=history,
+                    question, available_docs=available_docs, history=history
                 )
                 current_query = rewritten.query
+                resolved_question = rewritten.resolved_question  # <-- NEW
                 filters = rewritten.filters
             else:
                 yield self._sse(
                     "feedback",
-                    {
-                        "loop": loop_count,
-                        "message": f"Refining search query to: '{current_query}'...",
-                    },
+                    {"loop": loop_count, "message": f"Refining search query to: '{current_query}'..."},
                 )
                 yield self._sse("state", {"state": "retrieving"})
 
             evidence = await self.retriever.retrieve(current_query, filters)
 
             yield self._sse("state", {"state": "analyzing"})
-            analysis = await self.analyst.analyze(question, evidence)
+
+            # Pass the RESOLVED question to the Analyst
+            analysis = await self.analyst.analyze(resolved_question, evidence)
 
             if analysis.used_tools:
                 all_used_tools.update(analysis.used_tools)
@@ -217,46 +211,54 @@ class Orchestrator:
             if analysis.has_enough_evidence:
                 break
 
-            # Only retry if we have a MEANINGFUL follow-up query.
-            if analysis.follow_up_query:
-                current_query = analysis.follow_up_query
-            elif analysis.missing_info and "fail" not in analysis.missing_info.lower():
-                current_query = f"{question} {analysis.missing_info}"
-            else:
-                logger.info(
-                    f"Analyst inconclusive on loop {loop_count}. Stopping retries."
-                )
+            next_query = self._build_followup_query(resolved_question, analysis)
+            if not next_query:
+                logger.info(f"Analyst inconclusive on loop {loop_count}. Stopping retries.")
                 break
 
+            current_query = next_query
             yield self._sse(
                 "feedback",
                 {
                     "loop": loop_count,
-                    "message": (
-                        f"Evidence insufficient. Missing: "
-                        f"'{analysis.missing_info}'. Searching again..."
-                    ),
+                    "message": f"Evidence insufficient. Missing: '{analysis.missing_info}'. Searching again...",
                 },
             )
-            loop_count += 1
 
-        # Build citations from evidence chunks.
-        citations: list[Citation] = []
-        if not evidence.is_empty:
-            citations = [
-                Citation(
-                    document_id=chunk.document_id,
-                    document_name=chunk.metadata.get("doc_name", "Unknown Document"),
-                    chunk_id=chunk.id,
-                    page=chunk.page,
-                    quote=chunk.text,
-                    section=chunk.section,
-                )
-                for chunk in evidence.chunks
-            ]
-
+        citations = self._build_citations(evidence)
         yield self._sse("state", {"state": "answering"})
 
+        # Pass the RESOLVED question to the Answer Agent
+        async for chunk in self._stream_answer(
+                resolved_question, evidence, analysis_context, citations, all_used_tools, conversation_id
+        ):
+            yield chunk
+
+    async def _handle_chitchat(
+            self, question: str, conversation_id: str
+    ) -> AsyncGenerator[str, None]:
+        logger.info(f"Chit-chat detected: '{question}'. Bypassing RAG.")
+        yield self._sse("state", {"state": "answering"})
+
+        full_answer = ""
+        async for token in self.answer_agent.stream(question, EvidencePackage(), ""):
+            full_answer += token
+            yield self._sse("token", {"token": token})
+
+        await self._save_turn(conversation_id, question, full_answer)
+        yield self._sse(
+            "metadata", self._build_metadata(conversation_id, [], set(), 0)
+        )
+
+    async def _stream_answer(
+            self,
+            question: str,
+            evidence: EvidencePackage,
+            analysis_context: str,
+            citations: list[Citation],
+            all_used_tools: set[str],
+            conversation_id: str,
+    ) -> AsyncGenerator[str, None]:
         full_answer = ""
         if evidence.is_empty:
             full_answer = (
@@ -266,12 +268,11 @@ class Orchestrator:
             yield self._sse("token", {"token": full_answer})
         else:
             async for token in self.answer_agent.stream(
-                question, evidence, analysis_context
+                    question, evidence, analysis_context
             ):
                 full_answer += token
                 yield self._sse("token", {"token": token})
 
-        # Citation verification — strip hallucinated refs.
         final_answer = self.verifier.verify_and_fix(full_answer, evidence)
         if final_answer != full_answer:
             if not final_answer.strip():
@@ -285,20 +286,7 @@ class Orchestrator:
 
         yield self._sse(
             "metadata",
-            {
-                "conversation_id": conversation_id,
-                "citations": [
-                    {
-                        "doc_id": str(c.document_id),
-                        "doc_name": c.document_name,
-                        "page": c.page,
-                        "section": c.section,
-                        "chunk_id": str(c.chunk_id),
-                        "quote": c.quote,
-                    }
-                    for c in citations
-                ],
-                "tools_used": list(all_used_tools),
-                "evidence_count": len(evidence.chunks),
-            },
+            self._build_metadata(
+                conversation_id, citations, all_used_tools, len(evidence.chunks)
+            ),
         )

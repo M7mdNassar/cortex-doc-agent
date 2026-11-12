@@ -10,13 +10,6 @@ logger = structlog.get_logger(__name__)
 
 
 class TableExtractor(Tool):
-    """Returns structured tables from the evidence package.
-
-    Prefers `evidence.tables` (populated by QdrantAdapter from `is_table`
-    chunks). Falls back to regex search over `context` for markdown/HTML
-    tables (useful for .md/.txt uploads).
-    """
-
     MAX_FALLBACK_CHARS = 3000
 
     @property
@@ -41,28 +34,30 @@ class TableExtractor(Tool):
 
         # Preferred: structured tables (from is_table chunks)
         if evidence is not None and evidence.tables:
+            # Join multiple tables with a clear separator
             return "\n\n---\n\n".join(t.markdown_content for t in evidence.tables)
 
         # Fallback: markdown/HTML regex (for .md/.txt where parsers don't
         # emit is_table=True)
-        md_tables = re.findall(
-            r"(^\|.*\|\s*(?:\n\|.*\|\s*)+)", context, re.MULTILINE
-        )
+        md_tables = re.findall(r"(^\|.*\|\s*(?:\n\|.*\|\s*)+)", context, re.MULTILINE)
         if md_tables:
-            return "\n\n---\n\n".join(md_tables)
+            # Validate that the table has a separator row (|---|---|)
+            valid_tables = []
+            for table in md_tables:
+                lines = table.strip().split("\n")
+                if len(lines) >= 2 and "---" in lines[1]:
+                    valid_tables.append(table)
 
-        html_tables = re.findall(
-            r"(<table[^>]*>.*?</table>)", context, re.DOTALL | re.IGNORECASE
-        )
+            if valid_tables:
+                return "\n\n---\n\n".join(valid_tables)
+
+        html_tables = re.findall(r"(<table[^>]*>.*?</table>)", context, re.DOTALL | re.IGNORECASE)
         if html_tables:
             return "\n\n---\n\n".join(html_tables)
 
+        # If we reach here, we couldn't find a valid table.
         trimmed = context[: self.MAX_FALLBACK_CHARS]
         if len(context) > self.MAX_FALLBACK_CHARS:
             trimmed += "\n\n[... context truncated ...]"
 
-        return (
-            "No structured tables found. "
-            "Here is the raw context (truncated):\n\n"
-            f"{trimmed}"
-        )
+        return f"No structured tables found. Here is the raw context (truncated):\n\n{trimmed}"

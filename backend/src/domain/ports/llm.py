@@ -20,13 +20,13 @@ class LLMResponse:
 
 class LLMClient(Protocol):
     async def generate(
-            self,
-            prompt: str,
-            system: str,
-            budget: TokenBudget,
-            tools: list[dict[str, Any]] | None = None,
-            tool_choice: str | None = None,
-            json_mode: bool = False,
+        self,
+        prompt: str,
+        system: str,
+        budget: TokenBudget,
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: str | None = None,
+        json_mode: bool = False,
     ) -> LLMResponse:
         """Standard completion.
 
@@ -35,10 +35,10 @@ class LLMClient(Protocol):
         ...
 
     def stream(
-            self,
-            prompt: str,
-            system: str,
-            budget: TokenBudget,
+        self,
+        prompt: str,
+        system: str,
+        budget: TokenBudget,
     ) -> AsyncGenerator[str, None]:
         """Stream tokens for the Answer Agent."""
         ...

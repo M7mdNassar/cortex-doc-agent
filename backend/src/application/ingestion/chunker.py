@@ -12,11 +12,50 @@ _SENTENCE_END = re.compile(r'(?<=[.!?])\s+(?=[A-Z0-9"\'(\[])')
 # Common abbreviations whose trailing period must NOT end a sentence.
 _ABBREVIATIONS = frozenset(
     {
-        "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "mt", "etc", "vs",
-        "fig", "figs", "eq", "eqs", "cf", "al", "inc", "ltd", "co", "corp",
-        "dept", "univ", "jan", "feb", "mar", "apr", "jun", "jul", "aug",
-        "sep", "sept", "oct", "nov", "dec", "no", "vol", "pp", "p", "ch",
-        "sec", "art", "ed", "eds",
+        "mr",
+        "mrs",
+        "ms",
+        "dr",
+        "prof",
+        "sr",
+        "jr",
+        "st",
+        "mt",
+        "etc",
+        "vs",
+        "fig",
+        "figs",
+        "eq",
+        "eqs",
+        "cf",
+        "al",
+        "inc",
+        "ltd",
+        "co",
+        "corp",
+        "dept",
+        "univ",
+        "jan",
+        "feb",
+        "mar",
+        "apr",
+        "jun",
+        "jul",
+        "aug",
+        "sep",
+        "sept",
+        "oct",
+        "nov",
+        "dec",
+        "no",
+        "vol",
+        "pp",
+        "p",
+        "ch",
+        "sec",
+        "art",
+        "ed",
+        "eds",
     }
 )
 
@@ -100,9 +139,7 @@ class Chunker:
                     # and EvidencePackage can identify them later.
                     md = dict(metadata_base)
                     md["is_table"] = True
-                    chunks.append(
-                        self._make_chunk(doc_id, text, el.page, el.section, md)
-                    )
+                    chunks.append(self._make_chunk(doc_id, text, el.page, el.section, md))
                 continue
 
             sentences = split_sentences(el.text)

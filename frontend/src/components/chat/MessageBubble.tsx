@@ -3,6 +3,7 @@
 import React, { ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import remarkBreaks from "remark-breaks";
 import { Message } from "@/hooks/useChat";
 import { User, Sparkles } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -22,24 +23,17 @@ function normalizeName(s: string): string {
 
 export function MessageBubble({
   message,
+  activeCitation, // <-- NEW: Passed down from ChatPage
   onCitationClick,
 }: {
   message: Message;
+  activeCitation: Citation | null; // <-- NEW
   onCitationClick: (citation: Citation) => void;
 }) {
   const isUser = message.role === "user";
 
   /**
    * Locate the real citation for a given (docName, page) pair.
-   *
-   * Order of preference:
-   *   1. Exact normalized-name match (lowercase, extension stripped)
-   *   2. Exact doc_id match
-   *
-   * NOTE: substring fallback was removed to stay consistent with the
-   * backend's CitationVerifier. The backend strips any citation that
-   * doesn't match exactly, so honoring a substring-only match here
-   * would surface phantom citations the backend already rejected.
    */
   const findCitation = (docName: string, page: number): Citation | undefined => {
     if (!message.citations || !Number.isFinite(page)) return undefined;
@@ -77,6 +71,11 @@ export function MessageBubble({
         const citation = findCitation(docName, page);
 
         if (citation) {
+          // Check if this specific citation is currently open in the side panel
+          const isActive =
+            activeCitation?.chunk_id === citation.chunk_id &&
+            activeCitation?.page === citation.page;
+
           result.push(
             <button
               key={`cite-${i}`}
@@ -86,16 +85,18 @@ export function MessageBubble({
                 e.stopPropagation();
                 onCitationClick(citation);
               }}
-              className="inline-flex items-center gap-1 mx-1 px-2 py-0.5 text-xs font-semibold text-teal-300 bg-teal-900/30 border border-teal-700/50 rounded-md hover:bg-teal-800/50 hover:text-teal-200 transition-colors align-baseline shadow-[0_0_10px_rgba(20,184,166,0.1)] whitespace-normal"
+              className={cn(
+                "inline-flex items-center gap-1 mx-1 px-2 py-0.5 text-xs font-semibold rounded-md transition-all align-baseline whitespace-normal border",
+                isActive
+                  ? "bg-teal-500/40 border-teal-400 text-white shadow-[0_0_15px_rgba(20,184,166,0.4)] scale-105" // <-- NEW: Active Style
+                  : "bg-teal-900/30 border-teal-700/50 text-teal-300 hover:bg-teal-800/50 hover:text-teal-200 shadow-[0_0_10px_rgba(20,184,166,0.1)]"
+              )}
               title="Click to view source"
             >
               📄 {citation.doc_name} (p. {citation.page})
             </button>
           );
         }
-        // No matching citation: drop. Backend already stripped it via
-        // the correction event, so this is defense-in-depth for the
-        // race window between streaming and correction.
       }
       i++;
     }
@@ -149,13 +150,13 @@ export function MessageBubble({
           ) : (
             <div
               className="prose prose-invert prose-sm md:prose-base max-w-none
-                         prose-table:w-full prose-table:border prose-table:border-white/20 prose-table:rounded-lg prose-table:overflow-hidden
+                         prose-table:w-full prose-table:border prose-table:border-white/20 prose-table:rounded-lg prose-table:overflow-hidden prose-table:border-collapse
                          prose-th:bg-white/10 prose-th:p-3 prose-th:border prose-th:border-white/20 prose-th:text-left
                          prose-td:p-3 prose-td:border prose-td:border-white/10
                          break-words"
             >
               <ReactMarkdown
-                remarkPlugins={[remarkGfm]}
+                remarkPlugins={[remarkGfm, remarkBreaks]} // <-- NEW: Added remarkBreaks
                 components={{
                   p: ({ children }) => (
                     <p className="whitespace-pre-wrap">{processChildren(children)}</p>

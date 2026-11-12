@@ -72,9 +72,7 @@ class QdrantAdapter(VectorStore):
                 )
             )
 
-        await self.client.upsert(
-            collection_name=COLLECTION_NAME, points=points, wait=True
-        )
+        await self.client.upsert(collection_name=COLLECTION_NAME, points=points, wait=True)
 
     def _build_filter(self, filters: dict[str, Any]) -> models.Filter | None:
         if not filters:
@@ -218,9 +216,7 @@ class QdrantAdapter(VectorStore):
                         )
                     )
                 except DomainError as e:
-                    logger.warning(
-                        f"Could not build Table from point {point.id}: {e}"
-                    )
+                    logger.warning(f"Could not build Table from point {point.id}: {e}")
 
         return EvidencePackage(
             chunks=chunks,

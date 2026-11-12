@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 import structlog
 
@@ -28,70 +28,14 @@ class AnalystAgent:
         self.registry = registry
 
     async def analyze(
-            self, question: str, evidence: EvidencePackage
+        self, question: str, evidence: EvidencePackage, on_tool_call: Callable[[str], Awaitable[None]] | None = None
     ) -> AnalysisResult:
         if evidence.is_empty:
             return AnalysisResult(False, "No documents found.", follow_up_query=question)
 
-        context = ""
-        for i, chunk in enumerate(evidence.chunks):
-            doc_name = chunk.metadata.get("doc_name", "Unknown Document")
-            is_table = chunk.metadata.get("is_table", False)
-            marker = " [TABLE]" if is_table else ""
-            context += f"[{i}] Document: {doc_name} | Page: {chunk.page}{marker}: {chunk.text}\n\n"
-
-        # 1. Build Native Tools
-        tools = []
-        for tool in self.registry._tools.values():
-            tools.append({
-                "type": "function",
-                "function": {
-                    "name": tool.name,
-                    "description": tool.description,
-                    "parameters": tool.parameters_schema,
-                }
-            })
-
-        # 2. Add the "finish" tool (Fixed schema to prevent null errors)
-        tools.append({
-            "type": "function",
-            "function": {
-                "name": "finish",
-                "description": "Call this when you have gathered enough evidence to answer, or if you determine it is impossible.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "has_enough_evidence": {
-                            "type": "boolean",
-                            "description": "True if you are ready to answer."
-                        },
-                        "missing_info": {
-                            "type": "string",
-                            "description": "What is missing if you cannot answer. MUST pass an empty string '' if none."
-                        },
-                        "follow_up_query": {
-                            "type": "string",
-                            "description": "A new search query if you need more info. MUST pass an empty string '' if none."
-                        }
-                    },
-                    "required": ["has_enough_evidence", "missing_info", "follow_up_query"]
-                }
-            }
-        })
-
-        # Updated prompt to enforce empty strings and optimize API quota
-        system = """You are an expert research analyst. 
-Evaluate the context and use the provided tools to answer the user's question.
-
-Rules:
-1. If the user asks for a calculation (percentage, average, difference), call "calculator".
-2. If the user asks for a table, call "table_extractor".
-3. If the user asks to compare, call "document_comparison".
-4. If the user asks for statistics, call "data_analysis".
-5. IMPORTANT: Group multiple calculations into a SINGLE tool call to save time. For example, if asked for average and range, use one calculator call with a multi-expression string: "avg = (a+b)/2; range = a-b".
-6. When you have the answer, call "finish". Do NOT write the final answer yourself. The Answer Agent handles that.
-7. CRITICAL: For the "finish" tool, if you have enough evidence, you MUST pass empty strings "" for "missing_info" and "follow_up_query". NEVER pass null.
-"""
+        context = self._build_context(evidence)
+        tools = self._build_tools_schema()
+        system = self._build_system_prompt()
 
         prompt = f"Question: {question}\n\nContext:\n{context}"
         accumulated_context = ""
@@ -112,7 +56,6 @@ Rules:
                 logger.info(f"Analyst called native tool: {call.name}")
 
                 if call.name == "finish":
-                    # Safe fallback in case the model still passes null despite instructions
                     args = call.arguments or {}
                     return AnalysisResult(
                         has_enough_evidence=bool(args.get("has_enough_evidence", False)),
@@ -124,6 +67,9 @@ Rules:
 
                 tool = self.registry.get(call.name)
                 if tool:
+                    if on_tool_call:
+                        await on_tool_call(call.name)
+
                     params = call.arguments or {}
                     params["context"] = context
                     if call.name in _EVIDENCE_AWARE_TOOLS:
@@ -149,3 +95,57 @@ Rules:
             accumulated_context=accumulated_context,
             used_tools=used_tools,
         )
+
+    def _build_context(self, evidence: EvidencePackage) -> str:
+        context = ""
+        for i, chunk in enumerate(evidence.chunks):
+            doc_name = chunk.metadata.get("doc_name", "Unknown Document")
+            is_table = chunk.metadata.get("is_table", False)
+            marker = " [TABLE]" if is_table else ""
+            context += f"[{i}] Document: {doc_name} | Page: {chunk.page}{marker}: {chunk.text}\n\n"
+        return context
+
+    def _build_tools_schema(self) -> list[dict[str, Any]]:
+        tools = []
+        for tool in self.registry._tools.values():
+            tools.append({
+                "type": "function",
+                "function": {
+                    "name": tool.name,
+                    "description": tool.description,
+                    "parameters": tool.parameters_schema,
+                }
+            })
+
+        tools.append({
+            "type": "function",
+            "function": {
+                "name": "finish",
+                "description": "Call this when you have gathered enough evidence to answer, or if you determine it is impossible.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "has_enough_evidence": {"type": "boolean", "description": "True if you are ready to answer."},
+                        "missing_info": {"type": "string", "description": "What is missing if you cannot answer. MUST pass an empty string '' if none."},
+                        "follow_up_query": {"type": "string", "description": "A NEW search query if you need more info. MUST pass an empty string '' if none."}
+                    },
+                    "required": ["has_enough_evidence", "missing_info", "follow_up_query"]
+                }
+            }
+        })
+        return tools
+
+    def _build_system_prompt(self) -> str:
+        return """You are an expert research analyst.
+Evaluate the context and use the provided tools to answer the user's question.
+
+Rules:
+1. CALCULATOR: Use this ONLY for basic math on 1 to 3 explicitly stated numbers.
+2. DATA ANALYSIS: Use this ONLY when the user asks for statistics on a TABLE, a COLUMN, or 5+ numbers.
+3. TABLE EXTRACTOR: Use this if the user explicitly asks to "see the table" or "extract the table".
+4. DOCUMENT COMPARISON: Use this if the user asks to compare or contrast multiple documents.
+5. MULTI-HOP REASONING: If the question requires combining facts from TWO different places (e.g., matching a date in one document to a date in another), and you only have ONE of the facts, you MUST set `has_enough_evidence: false` and provide a `follow_up_query` to search for the MISSING fact. Do NOT give up just because one piece is missing. 
+   Example: If you need the "Evaluation window" from the ML paper, set follow_up_query to "evaluation window machine learning paper".
+6. When you have the full answer, call "finish". Do NOT write the final answer yourself.
+7. CRITICAL: For the "finish" tool, pass empty strings "" for "missing_info" and "follow_up_query" if you have enough evidence.
+"""

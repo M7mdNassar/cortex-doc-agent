@@ -22,8 +22,10 @@ class CitationVerifier:
     """
 
     def __init__(self) -> None:
+        # Matches: [doc.pdf, p. 3], [doc.pdf, p. 3-4], [doc.pdf, pp. 3, 4], [doc.pdf, page 3]
         self.pattern = re.compile(
-            r"[\[【]\s*([^,]+?)\s*,\s*p\.\s*(\d+)\s*[\]】]"
+            r"[\[【]\s*([^,]+?)\s*,\s*(?:p\.|pp\.|page|pages)\s*(\d+(?:[\s,-]+\d+)*)\s*[\]】]",
+            re.IGNORECASE,
         )
 
     @staticmethod
@@ -53,11 +55,16 @@ class CitationVerifier:
     def verify_and_fix(self, answer: str, evidence: EvidencePackage) -> str:
         def replace_match(match: re.Match[str]) -> str:
             doc_identifier = match.group(1).strip()
-            page = int(match.group(2))
+            page_str = match.group(2)
+
+            # Extract just the first page number to match against chunks
+            # (If they cite 3-4, we verify the chunk exists on page 3)
+            page = int(re.search(r"\d+", page_str).group(0))
 
             chunk = self._find_chunk(doc_identifier, page, evidence)
             if chunk is not None:
                 c_name = chunk.metadata.get("doc_name") or doc_identifier
+                # Normalize the citation to our standard single-page format
                 return f"[{c_name}, p. {page}]"
 
             logger.warning(f"Hallucinated citation stripped: {match.group(0)}")

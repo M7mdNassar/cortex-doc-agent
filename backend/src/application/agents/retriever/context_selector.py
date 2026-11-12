@@ -37,8 +37,7 @@ class ContextSelector:
                     default=0.0,
                 )
                 score = (
-                    self.lambda_param * relevance[id(cand)]
-                    - (1 - self.lambda_param) * max_overlap
+                    self.lambda_param * relevance[id(cand)] - (1 - self.lambda_param) * max_overlap
                 )
                 if score > best_score:
                     best_score = score

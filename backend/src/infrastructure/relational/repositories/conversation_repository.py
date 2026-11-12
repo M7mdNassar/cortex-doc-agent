@@ -28,9 +28,7 @@ class ConversationRepository(IConversationRepository):
 
         # Replace-all is simple and idempotent for small conversations
         await self.session.execute(
-            delete(MessageModel).where(
-                MessageModel.conversation_id == conversation.id
-            )
+            delete(MessageModel).where(MessageModel.conversation_id == conversation.id)
         )
         for msg in conversation.messages:
             self.session.add(

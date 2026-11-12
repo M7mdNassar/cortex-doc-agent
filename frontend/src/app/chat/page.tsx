@@ -46,7 +46,12 @@ export default function ChatPage() {
           ) : (
             <>
               {messages.map((msg) => (
-                <MessageBubble key={msg.id} message={msg} onCitationClick={setActiveCitation} />
+                <MessageBubble
+                  key={msg.id}
+                  message={msg}
+                  onCitationClick={setActiveCitation}
+                  activeCitation={activeCitation} // <-- NEW: Pass the state down
+                />
               ))}
 
               {isLoading && (

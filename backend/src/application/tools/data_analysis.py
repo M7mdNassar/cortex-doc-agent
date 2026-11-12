@@ -11,13 +11,6 @@ logger = structlog.get_logger(__name__)
 
 
 class DataAnalysis(Tool):
-    """Analyzes tabular data found in the evidence.
-
-    Designed to work from the raw document context: the tool parses
-    markdown tables itself, so the LLM doesn't have to invent a JSON
-    array of dicts (which it was terrible at).
-    """
-
     MAX_ROWS = 1000
 
     @property
@@ -63,37 +56,48 @@ class DataAnalysis(Tool):
         context = kwargs.get("context", "")
         evidence: EvidencePackage | None = kwargs.get("evidence")
 
-        # 1. Build DataFrame — prefer explicit data, then structured tables,
-        #    then regex extraction from context.
+        df, error = self._prepare_dataframe(data, evidence, context)
+        if error:
+            return error
+
+        numeric = self._filter_numeric(df, column)
+        if numeric.empty:
+            return f"Error: no numeric columns found. Detected columns: {list(df.columns)}"
+
+        return self._compute_stats(numeric, operation)
+
+    def _prepare_dataframe(
+        self, data: Any, evidence: EvidencePackage | None, context: str
+    ) -> tuple[pd.DataFrame, str | None]:
         if isinstance(data, list) and data:
             try:
-                df = pd.DataFrame(data)
+                return pd.DataFrame(data), None
             except Exception as e:
-                return f"Error: could not build DataFrame from 'data': {e}"
-        elif evidence is not None and evidence.tables:
+                return pd.DataFrame(), f"Error: could not build DataFrame from 'data': {e}"
+
+        if evidence is not None and evidence.tables:
             tables_md = "\n\n".join(t.markdown_content for t in evidence.tables)
             df = self._extract_markdown_table(tables_md)
             if df.empty:
-                return "Error: no parseable table found in the evidence."
-        else:
-            df = self._extract_markdown_table(context)
-            if df.empty:
-                return "Error: no parseable table found in the provided context."
+                return pd.DataFrame(), "Error: no parseable table found in the evidence."
+            return df, None
+
+        df = self._extract_markdown_table(context)
+        if df.empty:
+            return pd.DataFrame(), "Error: no parseable table found in the provided context."
 
         if len(df) > self.MAX_ROWS:
-            return f"Error: table exceeds max rows ({self.MAX_ROWS})."
+            return pd.DataFrame(), f"Error: table exceeds max rows ({self.MAX_ROWS})."
 
-        # 2. Restrict to numeric columns
+        return df, None
+
+    def _filter_numeric(self, df: pd.DataFrame, column: str | None) -> pd.DataFrame:
         numeric = df.select_dtypes(include="number")
         if column and column in df.columns:
             numeric = df[[column]].select_dtypes(include="number")
-        if numeric.empty:
-            return (
-                "Error: no numeric columns found. "
-                f"Detected columns: {list(df.columns)}"
-            )
+        return numeric
 
-        # 3. Compute
+    def _compute_stats(self, numeric: pd.DataFrame, operation: str) -> str:
         if operation == "describe":
             result = numeric.describe().to_string()
         elif operation in ("mean", "max", "min"):
@@ -101,16 +105,10 @@ class DataAnalysis(Tool):
         else:
             return f"Error: unsupported operation '{operation}'."
 
-        return (
-            f"Data Analysis ({operation}) over columns "
-            f"{list(numeric.columns)}:\n{result}"
-        )
+        return f"Data Analysis ({operation}) over columns {list(numeric.columns)}:\n{result}"
 
     def _extract_markdown_table(self, text: str) -> pd.DataFrame:
-        """Find the largest markdown table in text and parse to DataFrame."""
-        tables = re.findall(
-            r"(^\|.*\|\s*(?:\n\|.*\|\s*)+)", text, re.MULTILINE
-        )
+        tables = re.findall(r"(^\|.*\|\s*(?:\n\|.*\|\s*)+)", text, re.MULTILINE)
         if not tables:
             return pd.DataFrame()
 
@@ -123,7 +121,6 @@ class DataAnalysis(Tool):
         rows: list[list[str]] = []
         for line in lines[1:]:
             cells = [c.strip() for c in line.strip("|").split("|")]
-            # Skip separator row (|---|---|)
             if all(set(c) <= set("-: ") for c in cells):
                 continue
             if len(cells) == len(headers):

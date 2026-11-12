@@ -25,7 +25,8 @@ class RetrieverAgent:
         self.embedder = embedder
         self.vector_store = vector_store
         self.reranker = reranker
-        self.context_selector = ContextSelector(max_chunks=5)
+        # INCREASED: From 5 to 8 to give the Analyst more context for multi-hop
+        self.context_selector = ContextSelector(max_chunks=8)
 
     async def retrieve(
         self, query: str, filters: dict[str, Any] | None = None
@@ -39,20 +40,21 @@ class RetrieverAgent:
             values=sparse_embedding.values.tolist(),
         )
 
+        # INCREASED: From 20 to 40 candidates
         evidence = await self.vector_store.hybrid_search(
             query_dense=dense_vector,
             query_sparse=sparse_vector,
             filters=filters or {},
-            limit=20,
+            limit=40,
         )
 
         if evidence.is_empty:
             return evidence
 
-        # Rerank: Top 20 → Top 8 with (chunk, score) pairs
-        reranked = await self.reranker.rerank(query, evidence.chunks, top_k=8)
+        # INCREASED: Rerank to top 15 instead of 8
+        reranked = await self.reranker.rerank(query, evidence.chunks, top_k=15)
 
-        # Context Selector: Top 8 → Best 5 diverse (using real scores)
+        # MMR to 8 chunks
         final_chunks = self.context_selector.select(reranked)
 
         return EvidencePackage(

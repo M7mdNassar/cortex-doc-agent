@@ -18,13 +18,13 @@ class GroqAdapter(LLMClient):
 
     @async_retry(max_retries=2, base_delay=1.0)
     async def generate(
-            self,
-            prompt: str,
-            system: str,
-            budget: TokenBudget,
-            tools: list[dict[str, Any]] | None = None,
-            tool_choice: str | None = None,
-            json_mode: bool = False,
+        self,
+        prompt: str,
+        system: str,
+        budget: TokenBudget,
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: str | None = None,
+        json_mode: bool = False,
     ) -> LLMResponse:
         kwargs: dict[str, Any] = {}
         if json_mode:
@@ -61,7 +61,7 @@ class GroqAdapter(LLMClient):
         return LLMResponse(content=msg.content, tool_calls=tool_calls)
 
     async def stream(
-            self, prompt: str, system: str, budget: TokenBudget
+        self, prompt: str, system: str, budget: TokenBudget
     ) -> AsyncGenerator[str, None]:
         stream = await self.client.chat.completions.create(
             messages=[

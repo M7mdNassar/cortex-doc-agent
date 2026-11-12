@@ -29,9 +29,7 @@ async def init_qdrant_collections(client: AsyncQdrantClient) -> None:
     logger.info(f"Creating collection {COLLECTION_NAME}...")
     await client.create_collection(
         collection_name=COLLECTION_NAME,
-        vectors_config={
-            DENSE_VECTOR_NAME: VectorParams(size=384, distance=Distance.COSINE)
-        },
+        vectors_config={DENSE_VECTOR_NAME: VectorParams(size=384, distance=Distance.COSINE)},
         sparse_vectors_config={SPARSE_VECTOR_NAME: SparseVectorParams()},
     )
 
@@ -39,15 +37,9 @@ async def init_qdrant_collections(client: AsyncQdrantClient) -> None:
     # We use MatchAny instead of MatchText because tokenized matching
     # (e.g. "report.pdf" → ["report","pdf"]) causes mis-attribution to
     # "annual-report.pdf" and similar.
-    await client.create_payload_index(
-        COLLECTION_NAME, PAYLOAD_DOC_ID, PayloadSchemaType.KEYWORD
-    )
-    await client.create_payload_index(
-        COLLECTION_NAME, PAYLOAD_DOC_NAME, PayloadSchemaType.KEYWORD
-    )
-    await client.create_payload_index(
-        COLLECTION_NAME, PAYLOAD_PAGE, PayloadSchemaType.INTEGER
-    )
+    await client.create_payload_index(COLLECTION_NAME, PAYLOAD_DOC_ID, PayloadSchemaType.KEYWORD)
+    await client.create_payload_index(COLLECTION_NAME, PAYLOAD_DOC_NAME, PayloadSchemaType.KEYWORD)
+    await client.create_payload_index(COLLECTION_NAME, PAYLOAD_PAGE, PayloadSchemaType.INTEGER)
     await client.create_payload_index(
         COLLECTION_NAME, PAYLOAD_ACCESS_TAGS, PayloadSchemaType.KEYWORD
     )

@@ -31,9 +31,7 @@ async def _update_job_status(job_id: str, status: JobStatus, error: str | None =
             await repo.save(job)
 
 
-async def _ingest_document_async(
-    document_id: str, file_path: str, job_id: str
-) -> None:
+async def _ingest_document_async(document_id: str, file_path: str, job_id: str) -> None:
     logger.info(f"Starting ingestion for {document_id} (job {job_id})")
 
     await _update_job_status(job_id, JobStatus.PROCESSING)

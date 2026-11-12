@@ -34,13 +34,15 @@ class LLMRouter(LLMClient):
         for provider in self.providers:
             try:
                 return await provider.generate(
-                    prompt, system, budget,
-                    tools=tools, tool_choice=tool_choice, json_mode=json_mode
+                    prompt,
+                    system,
+                    budget,
+                    tools=tools,
+                    tool_choice=tool_choice,
+                    json_mode=json_mode,
                 )
             except Exception as e:
-                logger.warning(
-                    f"Provider {getattr(provider, 'model', 'Unknown')} failed: {e}"
-                )
+                logger.warning(f"Provider {getattr(provider, 'model', 'Unknown')} failed: {e}")
                 last_error = e
         raise RuntimeError(f"All LLM providers failed. Last error: {last_error}")
 

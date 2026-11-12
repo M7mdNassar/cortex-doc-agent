@@ -65,9 +65,7 @@ class IngestionPipeline:
             await self.doc_repo.save(doc)
 
             # 4. Chunk
-            chunks = self.chunker.chunk(
-                doc_id, doc.name, elements, access_tags=doc.access_tags
-            )
+            chunks = self.chunker.chunk(doc_id, doc.name, elements, access_tags=doc.access_tags)
 
             # Guard: empty extraction must not reach the embedder.
             if not chunks:

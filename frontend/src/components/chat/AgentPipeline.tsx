@@ -6,9 +6,9 @@ export function AgentPipeline({ stage }: { stage: AgentStage }) {
   if (stage === "idle") return null;
 
   const steps = [
-    { id: "retrieving", label: "Retrieving Evidence", icon: Search, active: stage === "retrieving", done: stage === "analyzing" || stage === "answering" },
-    { id: "analyzing", label: "Analyst Reasoning", icon: Brain, active: stage === "analyzing", done: stage === "answering" },
-    { id: "answering", label: "Generating Answer", icon: Sparkles, active: stage === "answering", done: false },
+    { id: "retrieving", label: "Searching Knowledge Base", icon: Search, active: stage === "retrieving", done: stage === "analyzing" || stage === "answering" },
+    { id: "analyzing", label: "Analyzing & Calculating", icon: Brain, active: stage === "analyzing", done: stage === "answering" },
+    { id: "answering", label: "Drafting Answer", icon: Sparkles, active: stage === "answering", done: false },
   ];
 
   return (

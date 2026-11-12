@@ -1,3 +1,4 @@
+import contextlib
 import hashlib
 import uuid
 from pathlib import Path
@@ -60,10 +61,9 @@ class UploadDocumentUseCase:
             # Another concurrent upload beat us to it.
             existing = await self.doc_repo.get_by_checksum(checksum)
             if existing:
-                try:
+                with contextlib.suppress(OSError):
                     save_path.unlink()
-                except OSError:
-                    pass
+
                 dummy_job = Job(
                     job_id=str(uuid.uuid4()),
                     document_id=existing.id,
