@@ -14,5 +14,8 @@ router = APIRouter()
 async def chat_stream(
     request: ChatRequest,
     uc: Annotated[AskQuestionUseCase, Depends(get_ask_question_uc)],
-):
-    return StreamingResponse(uc.execute_stream(request.message), media_type="text/event-stream")
+) -> StreamingResponse:
+    return StreamingResponse(
+        uc.execute_stream(request.message, request.conversation_id),
+        media_type="text/event-stream",
+    )

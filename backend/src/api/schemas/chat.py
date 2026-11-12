@@ -22,3 +22,4 @@ class ChatResponse(BaseModel):
     citations: list[CitationSchema]
     tools_used: list[str]
     evidence_count: int
+    conversation_id: str | None = None

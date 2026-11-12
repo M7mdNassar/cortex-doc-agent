@@ -16,6 +16,15 @@ from .cleaner import TextCleaner
 
 logger = structlog.get_logger(__name__)
 
+_sparse_model: SparseTextEmbedding | None = None
+
+
+def _get_sparse_model() -> SparseTextEmbedding:
+    global _sparse_model
+    if _sparse_model is None:
+        _sparse_model = SparseTextEmbedding(model_name="Qdrant/bm25")
+    return _sparse_model
+
 
 class IngestionPipeline:
     def __init__(
@@ -31,7 +40,6 @@ class IngestionPipeline:
         self.embedder = embedder
         self.chunker = Chunker()
         self.cleaner = TextCleaner()
-        self.sparse_model = SparseTextEmbedding(model_name="Qdrant/bm25")
 
     async def run(self, doc_id: DocumentId, file_path: str) -> None:
         doc = await self.doc_repo.get(doc_id)
@@ -52,18 +60,29 @@ class IngestionPipeline:
             elements = self.cleaner.clean(raw_elements)
 
             # 3. Embedding status
-            page_count = max([e.page for e in elements]) if elements else 1
+            page_count = max((e.page for e in elements), default=1)
             doc.mark_embedding(page_count)
             await self.doc_repo.save(doc)
 
             # 4. Chunk
-            chunks = self.chunker.chunk(doc_id, doc.name, elements)
+            chunks = self.chunker.chunk(
+                doc_id, doc.name, elements, access_tags=doc.access_tags
+            )
+
+            # Guard: empty extraction must not reach the embedder.
+            if not chunks:
+                doc.mark_failed(
+                    "No extractable content (empty, unparseable, or image-only document)."
+                )
+                await self.doc_repo.save(doc)
+                return
 
             # 5. Embed
             texts = [c.text for c in chunks]
             dense_vectors = await self.embedder.embed_documents(texts)
 
-            sparse_embeddings = list(self.sparse_model.embed(texts))
+            sparse_model = _get_sparse_model()
+            sparse_embeddings = list(sparse_model.embed(texts))
             sparse_vectors = [
                 SparseVector(indices=e.indices.tolist(), values=e.values.tolist())
                 for e in sparse_embeddings
@@ -78,6 +97,9 @@ class IngestionPipeline:
             await self.doc_repo.save(doc)
 
         except Exception as e:
-            logger.error(f"Ingestion failed for {doc_id}: {e}")
-            doc.mark_failed(str(e))
-            await self.doc_repo.save(doc)
+            logger.exception(f"Ingestion failed for {doc_id}: {e}")
+            try:
+                doc.mark_failed(str(e))
+                await self.doc_repo.save(doc)
+            except Exception as save_err:
+                logger.error(f"Failed to persist failure state: {save_err}")

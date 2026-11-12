@@ -28,11 +28,32 @@ class Calculator(Tool):
         }
 
     async def execute(self, **kwargs: Any) -> str:
-        expression = kwargs.get("expression", "")
+        expression = str(kwargs.get("expression", "")).strip()
+
         if not expression:
             return "Math Error: No expression provided."
+
+        # DoS guard — reject absurdly long expressions
+        if len(expression) > 500:
+            return "Math Error: Expression too long (max 500 characters)."
+
         try:
-            result = numexpr.evaluate(expression).item()
+            raw = numexpr.evaluate(expression)
+
+            # Scalar → item() works.
+            # Array of size > 1 → item() raises ValueError; report clearly.
+            if hasattr(raw, "item"):
+                try:
+                    result = raw.item()
+                except (ValueError, AttributeError):
+                    return (
+                        "Math Error: Expression produced multiple values. "
+                        "Provide a scalar expression (e.g. '(92+95)/2')."
+                    )
+            else:
+                result = raw
+
             return f"The final result of the calculation {expression} is {result}"
+
         except Exception as e:
             return f"Math Error: {e}"

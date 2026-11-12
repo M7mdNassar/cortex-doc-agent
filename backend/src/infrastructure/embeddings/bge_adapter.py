@@ -1,19 +1,34 @@
 import asyncio
 
+from fastembed import TextEmbedding
+
 from src.domain.ports.embedder import Embedder
 
-from .model_loader import embedding_loader
+_MODEL_NAME = "BAAI/bge-small-en-v1.5"
+_embedder_instance: TextEmbedding | None = None
+
+
+def _get_embedder() -> TextEmbedding:
+    global _embedder_instance
+    if _embedder_instance is None:
+        _embedder_instance = TextEmbedding(model_name=_MODEL_NAME)
+    return _embedder_instance
 
 
 class BGEAdapter(Embedder):
     def __init__(self) -> None:
-        self.model = embedding_loader.load()
+        self.model = _get_embedder()
 
     async def embed_query(self, text: str) -> list[float]:
-        # Run CPU-bound PyTorch in a thread to not block the event loop
-        embedding = await asyncio.to_thread(self.model.encode, text, normalize_embeddings=True)
-        return [float(value) for value in embedding]
+        def _embed() -> list[float]:
+            embeddings = list(self.model.embed([text]))
+            return [float(v) for v in embeddings[0]]
+
+        return await asyncio.to_thread(_embed)
 
     async def embed_documents(self, texts: list[str]) -> list[list[float]]:
-        embeddings = await asyncio.to_thread(self.model.encode, texts, normalize_embeddings=True)
-        return [[float(value) for value in embedding] for embedding in embeddings]
+        def _embed() -> list[list[float]]:
+            embeddings = list(self.model.embed(texts))
+            return [[float(v) for v in emb] for emb in embeddings]
+
+        return await asyncio.to_thread(_embed)

@@ -1,15 +1,14 @@
+import json
 from collections.abc import AsyncGenerator
+from typing import Any
 
-import structlog
 from groq import AsyncGroq
 
 from src.core.config import settings
-from src.domain.ports.llm import LLMClient
+from src.domain.ports.llm import LLMClient, LLMResponse, ToolCall
 from src.domain.value_objects.token_budget import TokenBudget
 
 from .retry import async_retry
-
-logger = structlog.get_logger(__name__)
 
 
 class GroqAdapter(LLMClient):
@@ -18,10 +17,21 @@ class GroqAdapter(LLMClient):
         self.model = model
 
     @async_retry(max_retries=2, base_delay=1.0)
-    async def generate(self, prompt: str, system: str, budget: TokenBudget) -> str:
-        kwargs = {}
-        if "JSON" in system or "json" in system:
+    async def generate(
+            self,
+            prompt: str,
+            system: str,
+            budget: TokenBudget,
+            tools: list[dict[str, Any]] | None = None,
+            tool_choice: str | None = None,
+            json_mode: bool = False,
+    ) -> LLMResponse:
+        kwargs: dict[str, Any] = {}
+        if json_mode:
             kwargs["response_format"] = {"type": "json_object"}
+        if tools:
+            kwargs["tools"] = tools
+            kwargs["tool_choice"] = tool_choice or "auto"
 
         response = await self.client.chat.completions.create(
             messages=[
@@ -33,10 +43,25 @@ class GroqAdapter(LLMClient):
             max_tokens=budget.remaining,
             **kwargs,
         )
-        return response.choices[0].message.content or ""
+
+        msg = response.choices[0].message
+
+        # Parse native tool calls if present
+        tool_calls = []
+        if msg.tool_calls:
+            for tc in msg.tool_calls:
+                tool_calls.append(
+                    ToolCall(
+                        id=tc.id,
+                        name=tc.function.name,
+                        arguments=json.loads(tc.function.arguments),
+                    )
+                )
+
+        return LLMResponse(content=msg.content, tool_calls=tool_calls)
 
     async def stream(
-        self, prompt: str, system: str, budget: TokenBudget
+            self, prompt: str, system: str, budget: TokenBudget
     ) -> AsyncGenerator[str, None]:
         stream = await self.client.chat.completions.create(
             messages=[

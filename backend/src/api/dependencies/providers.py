@@ -21,7 +21,12 @@ from src.application.use_cases.get_job_status import GetJobStatusUseCase
 from src.application.use_cases.list_documents import ListDocumentsUseCase
 from src.application.use_cases.upload_document import UploadDocumentUseCase
 from src.infrastructure.relational.db import get_db_session
-from src.infrastructure.relational.repositories.document_repository import DocumentRepository
+from src.infrastructure.relational.repositories.conversation_repository import (
+    ConversationRepository,
+)
+from src.infrastructure.relational.repositories.document_repository import (
+    DocumentRepository,
+)
 from src.infrastructure.relational.repositories.job_repository import JobRepository
 
 if TYPE_CHECKING:
@@ -78,11 +83,10 @@ def get_job_status_uc(session: DBSession) -> GetJobStatusUseCase:
     return GetJobStatusUseCase(JobRepository(session))
 
 
-def get_ask_question_uc() -> AskQuestionUseCase:
+def get_ask_question_uc(session: DBSession) -> AskQuestionUseCase:
     rewriter = QueryRewriter(get_llm())
     retriever = RetrieverAgent(get_embedder(), get_vector_store(), get_reranker())
 
-    # Register all tools required by the PDF
     registry = ToolRegistry()
     registry.register(Calculator())
     registry.register(DocumentComparison())
@@ -93,5 +97,16 @@ def get_ask_question_uc() -> AskQuestionUseCase:
     answer = AnswerAgent(get_llm())
     verifier = CitationVerifier()
 
-    orchestrator = Orchestrator(rewriter, retriever, analyst, answer, verifier)
+    doc_repo = DocumentRepository(session)
+    conv_repo = ConversationRepository(session)
+
+    orchestrator = Orchestrator(
+        rewriter,
+        retriever,
+        analyst,
+        answer,
+        verifier,
+        doc_repo=doc_repo,
+        conv_repo=conv_repo,
+    )
     return AskQuestionUseCase(orchestrator)

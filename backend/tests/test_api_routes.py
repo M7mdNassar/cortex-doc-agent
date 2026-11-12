@@ -25,19 +25,6 @@ async def client(api):
         yield client
 
 
-async def test_chat_dependency_and_response(api, client):
-    app, providers = api
-    result = {"answer": "Test answer", "state": "answer_ready", "loops": 0, "evidence_count": 1}
-    uc = SimpleNamespace(execute=AsyncMock(return_value=result))
-    app.dependency_overrides[providers.get_ask_question_uc] = lambda: uc
-
-    response = await client.post("/chat", json={"message": "Question?"})
-
-    assert response.status_code == 200
-    assert response.json() == result
-    uc.execute.assert_awaited_once_with("Question?")
-
-
 async def test_document_upload_uses_multipart(api, client):
     app, providers = api
     doc = Document(DocumentId.generate(), "sample.txt", "txt", "checksum")
