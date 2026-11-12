@@ -1,5 +1,7 @@
+import hashlib
 import json
 import re
+import string
 import uuid
 from collections.abc import AsyncGenerator
 from enum import Enum
@@ -15,6 +17,7 @@ from src.application.citations.verifier import CitationVerifier
 from src.domain.entities.citation import Citation
 from src.domain.entities.conversation import Conversation
 from src.domain.entities.evidence import EvidencePackage
+from src.domain.ports.cache import ExactCache
 from src.domain.ports.conversation_repository import ConversationRepository
 from src.domain.ports.document_repository import DocumentRepository
 
@@ -23,22 +26,10 @@ logger = structlog.get_logger(__name__)
 _CHITCHAT_PATTERN = re.compile(
     r"^(hi|hello|hey|greetings|good\s*(morning|afternoon|evening)|"
     r"what('?s|\s+is)\s+up|how\s+are\s+you|how('?s|\s+is)\s+it\s+going|"
-    r"who\s+are\s+you|what\s+can\s+you\s+do|thanks|thank\s+you|bye|goodbye|"
-    r"what\s+are\s+you|how\s+do\s+you\s+work|"
-    r"can\s+(i|you)\s+(call|phone|talk|speak)|"
-    r"can\s+you\s+(make|receive)\s+calls|"
-    r"are\s+you\s+(human|real|an?\s+ai|bot)|"
-    r"do\s+you\s+have\s+(a\s+)?phone)"
-    r".*$",
+    r"who\s+are\s+you|what\s+can\s+you\s+do|thanks|thank\s+you|bye|goodbye)"
+    r"[\s!?.,]*$",
     re.IGNORECASE,
 )
-
-
-class State(Enum):
-    RECEIVED = "received"
-    RETRIEVED = "retrieved"
-    ANALYZED = "analyzed"
-    ANSWER_READY = "answer_ready"
 
 
 class Orchestrator:
@@ -51,6 +42,7 @@ class Orchestrator:
             verifier: CitationVerifier,
             doc_repo: DocumentRepository | None = None,
             conv_repo: ConversationRepository | None = None,
+            cache: ExactCache | None = None,  # <-- NEW
     ):
         self.rewriter = rewriter
         self.retriever = retriever
@@ -59,6 +51,7 @@ class Orchestrator:
         self.verifier = verifier
         self.doc_repo = doc_repo
         self.conv_repo = conv_repo
+        self.cache = cache
 
     def _is_chitchat(self, question: str) -> bool:
         return bool(_CHITCHAT_PATTERN.match(question.strip()))
@@ -104,6 +97,9 @@ class Orchestrator:
         return f"event: {event}\ndata: {json.dumps(data)}\n\n"
 
     def _build_followup_query(self, question: str, analysis: Any) -> str:
+        if analysis.used_tools:
+            return ""
+
         if analysis.follow_up_query:
             return analysis.follow_up_query
         if analysis.missing_info and "fail" not in analysis.missing_info.lower():
@@ -156,8 +152,49 @@ class Orchestrator:
             conversation_id = f"conv_{uuid.uuid4().hex}"
 
         try:
-            async for chunk in self._process_stream_inner(question, conversation_id):
+            # 1. Fast-Path (Chitchat)
+            if self._is_chitchat(question):
+                async for chunk in self._handle_chitchat(question, conversation_id):
+                    yield chunk
+                return
+
+            # 2. Pre-Flight Context (History + Docs)
+            history = await self._load_history(conversation_id)
+            available_docs = await self._get_available_docs()
+
+            # 3. Rewrite Query (Resolve Pronouns)
+            rewritten = await self.rewriter.rewrite(
+                question, available_docs=available_docs, history=history
+            )
+
+            # 4. CACHE CHECK
+            # We hash the resolved question + the current document list.
+            # If a new document is uploaded, the hash changes, invalidating the cache.
+            clean_resolved = self._normalize_for_cache(rewritten.resolved_question)
+            doc_hash = hashlib.md5(",".join(sorted(available_docs or [])).encode()).hexdigest()
+            cache_key = f"chat:{hashlib.md5((clean_resolved + doc_hash).encode()).hexdigest()}"
+
+            if self.cache:
+                cached = await self.cache.get(cache_key)
+                if cached and "events" in cached:
+                    logger.info(f"⚡ Cache hit for: {rewritten.resolved_question}")
+                    for event in cached["events"]:
+                        yield event
+                    return
+
+            # 5. RAG PIPELINE (Cache Miss)
+            events_to_cache = []
+            async for chunk in self._execute_rag_and_stream(
+                    rewritten.resolved_question, rewritten.query, rewritten.filters, conversation_id
+            ):
+                events_to_cache.append(chunk)
                 yield chunk
+
+            # 6. SAVE TO CACHE (Only if successful)
+            if self.cache and events_to_cache and "event: metadata" in events_to_cache[-1]:
+                logger.info(f"💾 Saving to cache: {rewritten.resolved_question}")
+                await self.cache.set(cache_key, {"events": events_to_cache}, ttl=3600)  # 1 hour TTL
+
         except Exception as e:
             logger.exception("Chat stream failed")
             yield self._sse("error", {"message": str(e), "recoverable": False})
@@ -166,35 +203,21 @@ class Orchestrator:
                 self._build_metadata(conversation_id, [], set(), 0),
             )
 
-    async def _process_stream_inner(
-            self, question: str, conversation_id: str
+    async def _execute_rag_and_stream(
+            self,
+            resolved_question: str,
+            current_query: str,
+            filters: dict[str, Any],
+            conversation_id: str,
     ) -> AsyncGenerator[str, None]:
-        if self._is_chitchat(question):
-            async for chunk in self._handle_chitchat(question, conversation_id):
-                yield chunk
-            return
-
         yield self._sse("state", {"state": "retrieving"})
-
-        history = await self._load_history(conversation_id)
-        available_docs = await self._get_available_docs()
 
         evidence = EvidencePackage()
         analysis_context = ""
         all_used_tools: set[str] = set()
-        current_query = question
-        resolved_question = question
-        filters: dict[str, Any] = {}
 
         for loop_count in range(2):
-            if loop_count == 0:
-                rewritten = await self.rewriter.rewrite(
-                    question, available_docs=available_docs, history=history
-                )
-                current_query = rewritten.query
-                resolved_question = rewritten.resolved_question  # <-- NEW
-                filters = rewritten.filters
-            else:
+            if loop_count > 0:
                 yield self._sse(
                     "feedback",
                     {"loop": loop_count, "message": f"Refining search query to: '{current_query}'..."},
@@ -205,7 +228,6 @@ class Orchestrator:
 
             yield self._sse("state", {"state": "analyzing"})
 
-            # Pass the RESOLVED question to the Analyst
             analysis = await self.analyst.analyze(resolved_question, evidence)
 
             if analysis.used_tools:
@@ -233,7 +255,6 @@ class Orchestrator:
         citations = self._build_citations(evidence)
         yield self._sse("state", {"state": "answering"})
 
-        # Pass the RESOLVED question to the Answer Agent
         async for chunk in self._stream_answer(
                 resolved_question, evidence, analysis_context, citations, all_used_tools, conversation_id
         ):
@@ -295,3 +316,11 @@ class Orchestrator:
                 conversation_id, citations, all_used_tools, len(evidence.chunks)
             ),
         )
+
+    def _normalize_for_cache(self, text: str) -> str:
+        """Lowercase, remove punctuation, and collapse whitespace for exact caching."""
+        # Remove punctuation (!, ?, ., ,)
+        text = text.translate(str.maketrans('', '', string.punctuation))
+        # Lowercase and collapse multiple spaces
+        return " ".join(text.lower().split())
+

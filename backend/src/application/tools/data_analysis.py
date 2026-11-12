@@ -23,7 +23,8 @@ class DataAnalysis(Tool):
             "Analyzes tabular data from the document context. "
             "Automatically extracts markdown tables from the evidence and "
             "computes statistics. Use whenever the user asks for averages, "
-            "trends, rankings, max/min values, or numeric comparisons."
+            "trends, rankings, max/min values, standard deviation, variance, "
+            "or numeric comparisons."
         )
 
     @property
@@ -33,8 +34,11 @@ class DataAnalysis(Tool):
             "properties": {
                 "operation": {
                     "type": "string",
-                    "enum": ["mean", "max", "min", "describe"],
-                    "description": "The statistical operation to compute.",
+                    "enum": ["mean", "max", "min", "std", "var", "describe"],
+                    "description": (
+                        "The statistical operation to compute. "
+                        "Use 'describe' for a full summary (count, mean, std, min, quartiles, max)."
+                    ),
                 },
                 "column": {
                     "type": "string",
@@ -69,12 +73,14 @@ class DataAnalysis(Tool):
     def _prepare_dataframe(
         self, data: Any, evidence: EvidencePackage | None, context: str
     ) -> tuple[pd.DataFrame, str | None]:
+        # 1. Explicit data takes priority
         if isinstance(data, list) and data:
             try:
                 return pd.DataFrame(data), None
             except Exception as e:
                 return pd.DataFrame(), f"Error: could not build DataFrame from 'data': {e}"
 
+        # 2. Structured tables from evidence
         if evidence is not None and evidence.tables:
             tables_md = "\n\n".join(t.markdown_content for t in evidence.tables)
             df = self._extract_markdown_table(tables_md)
@@ -82,6 +88,7 @@ class DataAnalysis(Tool):
                 return pd.DataFrame(), "Error: no parseable table found in the evidence."
             return df, None
 
+        # 3. Fallback: parse the raw context string
         df = self._extract_markdown_table(context)
         if df.empty:
             return pd.DataFrame(), "Error: no parseable table found in the provided context."
@@ -100,7 +107,7 @@ class DataAnalysis(Tool):
     def _compute_stats(self, numeric: pd.DataFrame, operation: str) -> str:
         if operation == "describe":
             result = numeric.describe().to_string()
-        elif operation in ("mean", "max", "min"):
+        elif operation in ("mean", "max", "min", "std", "var"):
             result = getattr(numeric, operation)().to_string()
         else:
             return f"Error: unsupported operation '{operation}'."
@@ -108,6 +115,7 @@ class DataAnalysis(Tool):
         return f"Data Analysis ({operation}) over columns {list(numeric.columns)}:\n{result}"
 
     def _extract_markdown_table(self, text: str) -> pd.DataFrame:
+        """Find the largest markdown table in text and parse to DataFrame."""
         tables = re.findall(r"(^\|.*\|\s*(?:\n\|.*\|\s*)+)", text, re.MULTILINE)
         if not tables:
             return pd.DataFrame()
@@ -121,6 +129,7 @@ class DataAnalysis(Tool):
         rows: list[list[str]] = []
         for line in lines[1:]:
             cells = [c.strip() for c in line.strip("|").split("|")]
+            # Skip the separator row (e.g., |---|---|)
             if all(set(c) <= set("-: ") for c in cells):
                 continue
             if len(cells) == len(headers):

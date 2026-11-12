@@ -23,3 +23,9 @@ logs:
 reset:
 	docker compose down -v
 	docker compose up -d --build
+
+migrate:
+	docker compose exec backend alembic upgrade head
+
+cache-clear:
+	docker compose exec redis redis-cli FLUSHALL

@@ -23,7 +23,8 @@ export default function ChatPage() {
   return (
     <div className="flex flex-col h-full relative">
       <div className="flex-1 overflow-y-auto p-4 sm:p-8">
-        <div className="max-w-4xl mx-auto pb-[200px]">
+        {/* Matches the 110px input bar height + 20px gap */}
+        <div className="max-w-4xl mx-auto pb-[130px]">
 
           {!activeId || messages.length === 0 ? (
             <div className="flex flex-col items-center justify-center h-[70vh] text-center animate-fade-in-up">
@@ -50,7 +51,7 @@ export default function ChatPage() {
                   key={msg.id}
                   message={msg}
                   onCitationClick={setActiveCitation}
-                  activeCitation={activeCitation} // <-- NEW: Pass the state down
+                  activeCitation={activeCitation}
                 />
               ))}
 

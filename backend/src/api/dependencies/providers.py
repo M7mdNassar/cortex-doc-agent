@@ -28,6 +28,7 @@ from src.infrastructure.relational.repositories.document_repository import (
     DocumentRepository,
 )
 from src.infrastructure.relational.repositories.job_repository import JobRepository
+from src.infrastructure.cache.exact_cache import RedisExactCache
 
 if TYPE_CHECKING:
     from src.infrastructure.embeddings.bge_adapter import BGEAdapter
@@ -99,6 +100,7 @@ def get_ask_question_uc(session: DBSession) -> AskQuestionUseCase:
 
     doc_repo = DocumentRepository(session)
     conv_repo = ConversationRepository(session)
+    cache = RedisExactCache()
 
     orchestrator = Orchestrator(
         rewriter,
@@ -108,5 +110,6 @@ def get_ask_question_uc(session: DBSession) -> AskQuestionUseCase:
         verifier,
         doc_repo=doc_repo,
         conv_repo=conv_repo,
+        cache=cache,
     )
     return AskQuestionUseCase(orchestrator)
