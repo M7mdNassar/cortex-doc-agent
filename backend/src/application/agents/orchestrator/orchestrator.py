@@ -23,8 +23,13 @@ logger = structlog.get_logger(__name__)
 _CHITCHAT_PATTERN = re.compile(
     r"^(hi|hello|hey|greetings|good\s*(morning|afternoon|evening)|"
     r"what('?s|\s+is)\s+up|how\s+are\s+you|how('?s|\s+is)\s+it\s+going|"
-    r"who\s+are\s+you|what\s+can\s+you\s+do|thanks|thank\s+you|bye|goodbye)"
-    r"[\s!?.,]*$",
+    r"who\s+are\s+you|what\s+can\s+you\s+do|thanks|thank\s+you|bye|goodbye|"
+    r"what\s+are\s+you|how\s+do\s+you\s+work|"
+    r"can\s+(i|you)\s+(call|phone|talk|speak)|"
+    r"can\s+you\s+(make|receive)\s+calls|"
+    r"are\s+you\s+(human|real|an?\s+ai|bot)|"
+    r"do\s+you\s+have\s+(a\s+)?phone)"
+    r".*$",
     re.IGNORECASE,
 )
 

@@ -12,42 +12,31 @@ import { Citation } from "@/lib/api";
 const CITATION_REGEX = /[\[【]([^,]+?),\s*p\.\s*(\d+)[\]】]/g;
 const FILE_EXT = /\.(pdf|docx|txt|md)$/i;
 
-/**
- * Strip the file extension and lowercase for comparison.
- * "Report.PDF" -> "report"
- * "notes.docx" -> "notes"
- */
 function normalizeName(s: string): string {
   return s.toLowerCase().replace(FILE_EXT, "").trim();
 }
 
 export function MessageBubble({
   message,
-  activeCitation, // <-- NEW: Passed down from ChatPage
+  activeCitation,
   onCitationClick,
 }: {
   message: Message;
-  activeCitation: Citation | null; // <-- NEW
+  activeCitation: Citation | null;
   onCitationClick: (citation: Citation) => void;
 }) {
   const isUser = message.role === "user";
 
-  /**
-   * Locate the real citation for a given (docName, page) pair.
-   */
   const findCitation = (docName: string, page: number): Citation | undefined => {
     if (!message.citations || !Number.isFinite(page)) return undefined;
-
     const docBase = normalizeName(docName);
     if (!docBase) return undefined;
 
-    // 1. Exact normalized-name match
     const exact = message.citations.find(
       (c) => normalizeName(c.doc_name) === docBase && c.page === page
     );
     if (exact) return exact;
 
-    // 2. Exact doc_id match
     return message.citations.find(
       (c) => c.doc_id === docName && c.page === page
     );
@@ -71,7 +60,6 @@ export function MessageBubble({
         const citation = findCitation(docName, page);
 
         if (citation) {
-          // Check if this specific citation is currently open in the side panel
           const isActive =
             activeCitation?.chunk_id === citation.chunk_id &&
             activeCitation?.page === citation.page;
@@ -88,7 +76,7 @@ export function MessageBubble({
               className={cn(
                 "inline-flex items-center gap-1 mx-1 px-2 py-0.5 text-xs font-semibold rounded-md transition-all align-baseline whitespace-normal border",
                 isActive
-                  ? "bg-teal-500/40 border-teal-400 text-white shadow-[0_0_15px_rgba(20,184,166,0.4)] scale-105" // <-- NEW: Active Style
+                  ? "bg-teal-500/40 border-teal-400 text-white shadow-[0_0_15px_rgba(20,184,166,0.4)] scale-105"
                   : "bg-teal-900/30 border-teal-700/50 text-teal-300 hover:bg-teal-800/50 hover:text-teal-200 shadow-[0_0_10px_rgba(20,184,166,0.1)]"
               )}
               title="Click to view source"
@@ -148,22 +136,60 @@ export function MessageBubble({
           {isUser ? (
             <p className="whitespace-pre-wrap">{message.content}</p>
           ) : (
-            <div
-              className="prose prose-invert prose-sm md:prose-base max-w-none
-                         prose-table:w-full prose-table:border prose-table:border-white/20 prose-table:rounded-lg prose-table:overflow-hidden prose-table:border-collapse
-                         prose-th:bg-white/10 prose-th:p-3 prose-th:border prose-th:border-white/20 prose-th:text-left
-                         prose-td:p-3 prose-td:border prose-td:border-white/10
-                         break-words"
-            >
+            <div className="max-w-none break-words">
               <ReactMarkdown
-                remarkPlugins={[remarkGfm, remarkBreaks]} // <-- NEW: Added remarkBreaks
+                remarkPlugins={[remarkGfm, remarkBreaks]}
                 components={{
+                  // 1. Paragraphs
                   p: ({ children }) => (
-                    <p className="whitespace-pre-wrap">{processChildren(children)}</p>
+                    <p className="mb-3 leading-relaxed">{processChildren(children)}</p>
                   ),
-                  li: ({ children }) => <li>{processChildren(children)}</li>,
-                  td: ({ children }) => <td>{processChildren(children)}</td>,
-                  th: ({ children }) => <th>{processChildren(children)}</th>,
+                  // 2. Lists
+                  ul: ({ children }) => (
+                    <ul className="list-disc list-outside space-y-1 my-3 ml-4">{children}</ul>
+                  ),
+                  ol: ({ children }) => (
+                    <ol className="list-decimal list-outside space-y-1 my-3 ml-4">{children}</ol>
+                  ),
+                  li: ({ children }) => (
+                    <li className="pl-1">{processChildren(children)}</li>
+                  ),
+                  // 3. Tables (Explicit Styling)
+                  table: ({ children }) => (
+                    <div className="overflow-x-auto my-4 rounded-lg border border-white/20">
+                      <table className="w-full text-sm text-left border-collapse">
+                        {children}
+                      </table>
+                    </div>
+                  ),
+                  thead: ({ children }) => (
+                    <thead className="bg-white/10 text-slate-200">{children}</thead>
+                  ),
+                  tbody: ({ children }) => (
+                    <tbody className="divide-y divide-white/10">{children}</tbody>
+                  ),
+                  tr: ({ children }) => (
+                    <tr className="hover:bg-white/5 transition-colors">{children}</tr>
+                  ),
+                  th: ({ children }) => (
+                    <th className="px-4 py-3 font-semibold border-b border-white/20">
+                      {processChildren(children)}
+                    </th>
+                  ),
+                  td: ({ children }) => (
+                    <td className="px-4 py-3 border-b border-white/10">
+                      {processChildren(children)}
+                    </td>
+                  ),
+                  // 4. Headings & Code blocks
+                  h1: ({ children }) => <h1 className="text-xl font-bold mt-4 mb-2">{children}</h1>,
+                  h2: ({ children }) => <h2 className="text-lg font-bold mt-4 mb-2">{children}</h2>,
+                  h3: ({ children }) => <h3 className="text-md font-bold mt-3 mb-2">{children}</h3>,
+                  code: ({ children }) => (
+                    <code className="bg-slate-800 text-teal-300 px-1.5 py-0.5 rounded text-sm font-mono">
+                      {children}
+                    </code>
+                  ),
                 }}
               >
                 {message.content}
