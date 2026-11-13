@@ -13,14 +13,18 @@ class ToolRegistry:
     def get(self, name: str) -> Tool | None:
         return self._tools.get(name)
 
-    def get_available_tools_prompt(self) -> str:
-        """Format tools as a JSON-schema prompt for the Analyst LLM.
+    @property
+    def tools(self) -> tuple[Tool, ...]:
+        """Public, immutable view of all registered tools.
 
-        Uses json.dumps so the schema is valid JSON that the LLM has been
-        heavily trained to understand — far more reliable than Python repr.
+        Prefer this over reaching into `_tools` from application code —
+        keeps the registry free to change its internal storage later.
         """
+        return tuple(self._tools.values())
+
+    def get_available_tools_prompt(self) -> str:
         lines: list[str] = ["Available Tools:"]
-        for tool in self._tools.values():
+        for tool in self.tools:
             schema = json.dumps(tool.parameters_schema, separators=(",", ":"))
             lines.append(f"- {tool.name}: {tool.description}")
             lines.append(f"  Parameters (JSON Schema): {schema}")

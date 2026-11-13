@@ -4,22 +4,26 @@ import re
 import string
 import uuid
 from collections.abc import AsyncGenerator
-from enum import Enum
 from typing import Any
 
 import structlog
 
-from src.application.agents.analyst.analyst_agent import AnalystAgent
+from src.application.agents.analyst.analyst_agent import (
+    AnalysisResult,
+    AnalystAgent,
+)
 from src.application.agents.answer.answer_agent import AnswerAgent
 from src.application.agents.retriever.query_rewriter import QueryRewriter
 from src.application.agents.retriever.retriever_agent import RetrieverAgent
 from src.application.citations.verifier import CitationVerifier
+from src.core.constants import MAX_RETRIEVAL_ROUNDS
 from src.domain.entities.citation import Citation
 from src.domain.entities.conversation import Conversation
 from src.domain.entities.evidence import EvidencePackage
 from src.domain.ports.cache import ExactCache
 from src.domain.ports.conversation_repository import ConversationRepository
 from src.domain.ports.document_repository import DocumentRepository
+from src.domain.value_objects.rewritten_query import RewrittenQuery
 
 logger = structlog.get_logger(__name__)
 
@@ -31,18 +35,23 @@ _CHITCHAT_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+# Messages that mean "stop retrying — the query itself is unfixable".
+_STOP_PHRASES = ("fail", "cannot", "can not", "no document", "no evidence")
+
+_CACHE_TTL_SECONDS = 3600
+
 
 class Orchestrator:
     def __init__(
-            self,
-            rewriter: QueryRewriter,
-            retriever: RetrieverAgent,
-            analyst: AnalystAgent,
-            answer_agent: AnswerAgent,
-            verifier: CitationVerifier,
-            doc_repo: DocumentRepository | None = None,
-            conv_repo: ConversationRepository | None = None,
-            cache: ExactCache | None = None,  # <-- NEW
+        self,
+        rewriter: QueryRewriter,
+        retriever: RetrieverAgent,
+        analyst: AnalystAgent,
+        answer_agent: AnswerAgent,
+        verifier: CitationVerifier,
+        doc_repo: DocumentRepository | None = None,
+        conv_repo: ConversationRepository | None = None,
+        cache: ExactCache | None = None,
     ):
         self.rewriter = rewriter
         self.retriever = retriever
@@ -53,8 +62,108 @@ class Orchestrator:
         self.conv_repo = conv_repo
         self.cache = cache
 
+    # ------------------------------------------------------------------ #
+    # Main entry point                                                   #
+    # ------------------------------------------------------------------ #
+
+    async def process_stream(
+        self, question: str, conversation_id: str | None = None
+    ) -> AsyncGenerator[str, None]:
+        if not conversation_id:
+            conversation_id = f"conv_{uuid.uuid4().hex}"
+
+        try:
+            if self._is_chitchat(question):
+                async for chunk in self._handle_chitchat(question, conversation_id):
+                    yield chunk
+                return
+
+            async for chunk in self._run_rag_with_cache(question, conversation_id):
+                yield chunk
+
+        except Exception as e:
+            logger.exception("Chat stream failed")
+            yield self._sse("error", {"message": str(e), "recoverable": False})
+            yield self._sse(
+                "metadata",
+                self._build_metadata(conversation_id, [], set(), 0),
+            )
+
+    # ------------------------------------------------------------------ #
+    # RAG + cache pipeline                                               #
+    # ------------------------------------------------------------------ #
+
+    async def _run_rag_with_cache(
+        self, question: str, conversation_id: str
+    ) -> AsyncGenerator[str, None]:
+        """Rewrite the question, then serve from cache or run the agents."""
+        history = await self._load_history(conversation_id)
+        available_docs = await self._get_available_docs()
+
+        rewritten = await self.rewriter.rewrite(
+            question, available_docs=available_docs, history=history
+        )
+
+        cache_key = self._compute_cache_key(rewritten.resolved_question, available_docs)
+
+        if self.cache:
+            cached = await self.cache.get(cache_key)
+            if cached and "events" in cached:
+                logger.info(f"⚡ Cache hit for: {rewritten.resolved_question}")
+                async for chunk in self._replay_from_cache(cached, conversation_id, question):
+                    yield chunk
+                return
+
+        async for chunk in self._run_and_cache_miss(rewritten, conversation_id, cache_key):
+            yield chunk
+
+    async def _run_and_cache_miss(
+        self,
+        rewritten: RewrittenQuery,
+        conversation_id: str,
+        cache_key: str,
+    ) -> AsyncGenerator[str, None]:
+        """Run the agent loop, tee events, and persist the result to cache."""
+        content_events: list[str] = []
+        metadata_event: str | None = None
+
+        async for chunk in self._execute_rag_and_stream(
+            rewritten.resolved_question,
+            rewritten.query,
+            rewritten.filters,
+            conversation_id,
+        ):
+            yield chunk
+            if chunk.startswith("event: metadata"):
+                metadata_event = chunk
+            else:
+                content_events.append(chunk)
+
+        if not (self.cache and metadata_event):
+            return
+
+        meta_data = self._parse_sse_payload(metadata_event)
+        # Strip per-session fields before caching — conversation_id must
+        # never leak across chats via the cache.
+        meta_data.pop("conversation_id", None)
+
+        await self.cache.set(
+            cache_key,
+            {"events": content_events, "metadata": meta_data},
+            ttl=_CACHE_TTL_SECONDS,
+        )
+        logger.info(f"💾 Cached answer for: {rewritten.resolved_question}")
+
+    # ------------------------------------------------------------------ #
+    # Fast-path                                                          #
+    # ------------------------------------------------------------------ #
+
     def _is_chitchat(self, question: str) -> bool:
         return bool(_CHITCHAT_PATTERN.match(question.strip()))
+
+    # ------------------------------------------------------------------ #
+    # Pre-flight                                                         #
+    # ------------------------------------------------------------------ #
 
     async def _get_available_docs(self) -> list[str] | None:
         if self.doc_repo is None:
@@ -92,19 +201,52 @@ class Orchestrator:
         except Exception as e:
             logger.warning(f"Failed to persist conversation turn: {e}")
 
+    # ------------------------------------------------------------------ #
+    # SSE helpers                                                        #
+    # ------------------------------------------------------------------ #
+
     @staticmethod
     def _sse(event: str, data: dict[str, Any]) -> str:
         return f"event: {event}\ndata: {json.dumps(data)}\n\n"
 
-    def _build_followup_query(self, question: str, analysis: Any) -> str:
-        if analysis.used_tools:
-            return ""
+    @staticmethod
+    def _parse_sse_payload(event_chunk: str) -> dict[str, Any]:
+        for line in event_chunk.strip().split("\n"):
+            if line.startswith("data: "):
+                payload = json.loads(line[len("data: ") :])
+                if isinstance(payload, dict):
+                    return payload
+                logger.warning(f"SSE payload is not a JSON object: {type(payload).__name__}")
+                return {}
+        return {}
 
+    # ------------------------------------------------------------------ #
+    # Feedback loop                                                      #
+    # ------------------------------------------------------------------ #
+
+    def _build_followup_query(self, question: str, analysis: AnalysisResult) -> str:
+        """Return the next retrieval query, or "" to stop looping.
+
+        Tool use is orthogonal to evidence sufficiency: an Analyst that
+        called the Calculator and still declares `has_enough_evidence=False`
+        with a meaningful `missing_info` MUST be allowed to loop again.
+        """
         if analysis.follow_up_query:
             return analysis.follow_up_query
-        if analysis.missing_info and "fail" not in analysis.missing_info.lower():
-            return f"{question} {analysis.missing_info}"
-        return ""
+
+        missing = (analysis.missing_info or "").strip()
+        if not missing:
+            return ""
+
+        lower = missing.lower()
+        if any(phrase in lower for phrase in _STOP_PHRASES):
+            return ""
+
+        return f"{question} {missing}"
+
+    # ------------------------------------------------------------------ #
+    # Metadata / citations                                               #
+    # ------------------------------------------------------------------ #
 
     def _build_citations(self, evidence: EvidencePackage) -> list[Citation]:
         if evidence.is_empty:
@@ -122,11 +264,11 @@ class Orchestrator:
         ]
 
     def _build_metadata(
-            self,
-            conversation_id: str,
-            citations: list[Citation],
-            tools_used: set[str],
-            evidence_count: int,
+        self,
+        conversation_id: str,
+        citations: list[Citation],
+        tools_used: set[str],
+        evidence_count: int,
     ) -> dict[str, Any]:
         return {
             "conversation_id": conversation_id,
@@ -145,70 +287,64 @@ class Orchestrator:
             "evidence_count": evidence_count,
         }
 
-    async def process_stream(
-            self, question: str, conversation_id: str | None = None
+    # ------------------------------------------------------------------ #
+    # Cache                                                              #
+    # ------------------------------------------------------------------ #
+
+    @staticmethod
+    def _normalize_for_cache(text: str) -> str:
+        text = text.translate(str.maketrans("", "", string.punctuation))
+        return " ".join(text.lower().split())
+
+    @classmethod
+    def _compute_cache_key(cls, resolved_question: str, available_docs: list[str] | None) -> str:
+        """Cache key = normalized resolved question + hash of the doc set.
+
+        Uploading any document invalidates every cached answer because the
+        right answer to a question may change when new evidence exists.
+        """
+        clean = cls._normalize_for_cache(resolved_question)
+        doc_hash = hashlib.md5(",".join(sorted(available_docs or [])).encode()).hexdigest()
+        return f"chat:{hashlib.md5((clean + doc_hash).encode()).hexdigest()}"
+
+    async def _replay_from_cache(
+        self,
+        cached: dict[str, Any],
+        conversation_id: str,
+        question: str,
     ) -> AsyncGenerator[str, None]:
-        if not conversation_id:
-            conversation_id = f"conv_{uuid.uuid4().hex}"
+        """Replay a cached answer for THIS conversation.
 
-        try:
-            # 1. Fast-Path (Chitchat)
-            if self._is_chitchat(question):
-                async for chunk in self._handle_chitchat(question, conversation_id):
-                    yield chunk
-                return
+        The cached `metadata` payload intentionally omits `conversation_id`
+        because that field is per-session. We stamp the current id here so a
+        cache hit in a new chat never leaks the original chat's server-side
+        identity into the client.
+        """
+        answer_text = ""
 
-            # 2. Pre-Flight Context (History + Docs)
-            history = await self._load_history(conversation_id)
-            available_docs = await self._get_available_docs()
+        for event in cached.get("events", []):
+            yield event
+            if event.startswith("event: token"):
+                answer_text += self._parse_sse_payload(event).get("token", "")
+            elif event.startswith("event: correction"):
+                answer_text = self._parse_sse_payload(event).get("answer", answer_text)
 
-            # 3. Rewrite Query (Resolve Pronouns)
-            rewritten = await self.rewriter.rewrite(
-                question, available_docs=available_docs, history=history
-            )
+        meta_data: dict[str, Any] = dict(cached.get("metadata", {}))
+        meta_data["conversation_id"] = conversation_id
+        yield self._sse("metadata", meta_data)
 
-            # 4. CACHE CHECK
-            # We hash the resolved question + the current document list.
-            # If a new document is uploaded, the hash changes, invalidating the cache.
-            clean_resolved = self._normalize_for_cache(rewritten.resolved_question)
-            doc_hash = hashlib.md5(",".join(sorted(available_docs or [])).encode()).hexdigest()
-            cache_key = f"chat:{hashlib.md5((clean_resolved + doc_hash).encode()).hexdigest()}"
+        await self._save_turn(conversation_id, question, answer_text)
 
-            if self.cache:
-                cached = await self.cache.get(cache_key)
-                if cached and "events" in cached:
-                    logger.info(f"⚡ Cache hit for: {rewritten.resolved_question}")
-                    for event in cached["events"]:
-                        yield event
-                    return
-
-            # 5. RAG PIPELINE (Cache Miss)
-            events_to_cache = []
-            async for chunk in self._execute_rag_and_stream(
-                    rewritten.resolved_question, rewritten.query, rewritten.filters, conversation_id
-            ):
-                events_to_cache.append(chunk)
-                yield chunk
-
-            # 6. SAVE TO CACHE (Only if successful)
-            if self.cache and events_to_cache and "event: metadata" in events_to_cache[-1]:
-                logger.info(f"💾 Saving to cache: {rewritten.resolved_question}")
-                await self.cache.set(cache_key, {"events": events_to_cache}, ttl=3600)  # 1 hour TTL
-
-        except Exception as e:
-            logger.exception("Chat stream failed")
-            yield self._sse("error", {"message": str(e), "recoverable": False})
-            yield self._sse(
-                "metadata",
-                self._build_metadata(conversation_id, [], set(), 0),
-            )
+    # ------------------------------------------------------------------ #
+    # RAG loop                                                           #
+    # ------------------------------------------------------------------ #
 
     async def _execute_rag_and_stream(
-            self,
-            resolved_question: str,
-            current_query: str,
-            filters: dict[str, Any],
-            conversation_id: str,
+        self,
+        resolved_question: str,
+        current_query: str,
+        filters: dict[str, Any],
+        conversation_id: str,
     ) -> AsyncGenerator[str, None]:
         yield self._sse("state", {"state": "retrieving"})
 
@@ -216,18 +352,20 @@ class Orchestrator:
         analysis_context = ""
         all_used_tools: set[str] = set()
 
-        for loop_count in range(2):
+        for loop_count in range(MAX_RETRIEVAL_ROUNDS):
             if loop_count > 0:
                 yield self._sse(
                     "feedback",
-                    {"loop": loop_count, "message": f"Refining search query to: '{current_query}'..."},
+                    {
+                        "loop": loop_count,
+                        "message": (f"Refining search query to: '{current_query}'..."),
+                    },
                 )
                 yield self._sse("state", {"state": "retrieving"})
 
             evidence = await self.retriever.retrieve(current_query, filters)
 
             yield self._sse("state", {"state": "analyzing"})
-
             analysis = await self.analyst.analyze(resolved_question, evidence)
 
             if analysis.used_tools:
@@ -248,7 +386,10 @@ class Orchestrator:
                 "feedback",
                 {
                     "loop": loop_count,
-                    "message": f"Evidence insufficient. Missing: '{analysis.missing_info}'. Searching again...",
+                    "message": (
+                        f"Evidence insufficient. Missing: "
+                        f"'{analysis.missing_info}'. Searching again..."
+                    ),
                 },
             )
 
@@ -256,12 +397,21 @@ class Orchestrator:
         yield self._sse("state", {"state": "answering"})
 
         async for chunk in self._stream_answer(
-                resolved_question, evidence, analysis_context, citations, all_used_tools, conversation_id
+            resolved_question,
+            evidence,
+            analysis_context,
+            citations,
+            all_used_tools,
+            conversation_id,
         ):
             yield chunk
 
+    # ------------------------------------------------------------------ #
+    # Terminal branches                                                  #
+    # ------------------------------------------------------------------ #
+
     async def _handle_chitchat(
-            self, question: str, conversation_id: str
+        self, question: str, conversation_id: str
     ) -> AsyncGenerator[str, None]:
         logger.info(f"Chit-chat detected: '{question}'. Bypassing RAG.")
         yield self._sse("state", {"state": "answering"})
@@ -272,30 +422,25 @@ class Orchestrator:
             yield self._sse("token", {"token": token})
 
         await self._save_turn(conversation_id, question, full_answer)
-        yield self._sse(
-            "metadata", self._build_metadata(conversation_id, [], set(), 0)
-        )
+        yield self._sse("metadata", self._build_metadata(conversation_id, [], set(), 0))
 
     async def _stream_answer(
-            self,
-            question: str,
-            evidence: EvidencePackage,
-            analysis_context: str,
-            citations: list[Citation],
-            all_used_tools: set[str],
-            conversation_id: str,
+        self,
+        question: str,
+        evidence: EvidencePackage,
+        analysis_context: str,
+        citations: list[Citation],
+        all_used_tools: set[str],
+        conversation_id: str,
     ) -> AsyncGenerator[str, None]:
         full_answer = ""
         if evidence.is_empty:
             full_answer = (
-                "I could not find any evidence in the provided documents "
-                "to answer this question."
+                "I could not find any evidence in the provided documents to answer this question."
             )
             yield self._sse("token", {"token": full_answer})
         else:
-            async for token in self.answer_agent.stream(
-                    question, evidence, analysis_context
-            ):
+            async for token in self.answer_agent.stream(question, evidence, analysis_context):
                 full_answer += token
                 yield self._sse("token", {"token": token})
 
@@ -313,14 +458,9 @@ class Orchestrator:
         yield self._sse(
             "metadata",
             self._build_metadata(
-                conversation_id, citations, all_used_tools, len(evidence.chunks)
+                conversation_id,
+                citations,
+                all_used_tools,
+                len(evidence.chunks),
             ),
         )
-
-    def _normalize_for_cache(self, text: str) -> str:
-        """Lowercase, remove punctuation, and collapse whitespace for exact caching."""
-        # Remove punctuation (!, ?, ., ,)
-        text = text.translate(str.maketrans('', '', string.punctuation))
-        # Lowercase and collapse multiple spaces
-        return " ".join(text.lower().split())
-

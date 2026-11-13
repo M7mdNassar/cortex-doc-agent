@@ -1,5 +1,6 @@
 import json
 import re
+from typing import Any
 
 import structlog
 
@@ -18,10 +19,10 @@ class QueryRewriter:
         self.llm = llm
 
     async def rewrite(
-            self,
-            query: str,
-            available_docs: list[str] | None = None,
-            history: list[dict[str, str]] | None = None,
+        self,
+        query: str,
+        available_docs: list[str] | None = None,
+        history: list[dict[str, str]] | None = None,
     ) -> RewrittenQuery:
         system = self._build_system_prompt(available_docs, history)
         prompt = f"Question: {query}"
@@ -44,7 +45,7 @@ class QueryRewriter:
             return RewrittenQuery(
                 query=rewritten_text,
                 resolved_question=resolved_text,
-                filters=filters
+                filters=filters,
             )
 
         except Exception as e:
@@ -52,22 +53,27 @@ class QueryRewriter:
             filters = self._apply_fallback_filters(query, {}, available_docs)
             return RewrittenQuery(query=query, resolved_question=query, filters=filters)
 
-    def _build_system_prompt(self, available_docs: list[str] | None, history: list[dict[str, str]] | None) -> str:
+    def _build_system_prompt(
+        self,
+        available_docs: list[str] | None,
+        history: list[dict[str, str]] | None,
+    ) -> str:
         docs_hint = ""
         if available_docs:
             docs_hint = (
-                    "\n\nThe following documents exist in the system. "
-                    "If the user mentions one or more (even generally, like 'the ML papers' or 'my CV'), "
-                    "you MUST map them to the exact filenames and set filters.doc_names:\n"
-                    + "\n".join(f"- {name}" for name in available_docs)
+                "\n\nThe following documents exist in the system. "
+                "If the user mentions one or more (even generally, like "
+                "'the ML papers' or 'my CV'), you MUST map them to the "
+                "exact filenames and set filters.doc_names:\n"
+                + "\n".join(f"- {name}" for name in available_docs)
             )
 
         history_block = ""
         if history:
             history_block = (
-                    "\n\n=== PREVIOUS CONVERSATION ===\n"
-                    + "\n".join(f"{m['role'].upper()}: {m['content']}" for m in history[-4:])
-                    + "\n=== END ===\n"
+                "\n\n=== PREVIOUS CONVERSATION ===\n"
+                + "\n".join(f"{m['role'].upper()}: {m['content']}" for m in history[-4:])
+                + "\n=== END ===\n"
             )
 
         return f"""You are a search query optimizer for a document Q&A system.
@@ -78,7 +84,7 @@ optional structured filters.
 === Output Keys ===
 - "query": Semantic search keywords ONLY (e.g., "macro-F1 score"). Remove stopwords.
 - "resolved_question": The full, standalone question with all pronouns resolved. (e.g., "What is the macro-F1 score of the model in paper2_ml.pdf?")
-- "filters": 
+- "filters":
   - "doc_names"   (list of strings) : exact filenames, e.g. ["a.pdf", "b.pdf"]
   - "doc_name"    (string)          : single filename, e.g. "report.pdf"
   - "page"        (integer)         : page number, e.g. 5
@@ -98,14 +104,20 @@ User: "Compare the ML papers"
 Output: {{"query": "compare metrics", "resolved_question": "Compare the ML papers", "filters": {{"doc_names": ["paper1_ml.pdf", "paper2_ml.pdf"]}}}}{docs_hint}{history_block}
 """
 
-    def _parse_json_response(self, response: str) -> dict:
+    def _parse_json_response(self, response: str) -> dict[str, Any]:
         match = re.search(r"\{.*\}", response, re.DOTALL)
         clean_json = match.group(0) if match else response.strip()
-        return json.loads(clean_json)
+        raw = json.loads(clean_json)
+        if not isinstance(raw, dict):
+            raise ValueError(f"Expected JSON object, got {type(raw).__name__}")
+        return raw
 
     def _apply_fallback_filters(
-            self, query: str, filters: dict, available_docs: list[str] | None
-    ) -> dict:
+        self,
+        query: str,
+        filters: dict[str, Any],
+        available_docs: list[str] | None,
+    ) -> dict[str, Any]:
         explicit_files = list(dict.fromkeys(_FILENAME_PATTERN.findall(query)))
         if not explicit_files:
             return filters

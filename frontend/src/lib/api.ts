@@ -1,5 +1,4 @@
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-const API_KEY = process.env.NEXT_PUBLIC_API_KEY || "";
 
 export type Document = {
   id: string;
@@ -16,16 +15,6 @@ export type Citation = {
   section: string | null;
   chunk_id: string;
   quote: string;
-};
-
-export type ChatResponse = {
-  answer: string;
-  state: string;
-  loops: number;
-  citations: Citation[];
-  tools_used: string[];
-  evidence_count: number;
-  conversation_id?: string;
 };
 
 export type HealthStatus = "ok" | "degraded" | "down";
@@ -55,10 +44,6 @@ export type SSEEvent =
     }
   | { event: "error"; data: { message: string; recoverable?: boolean } };
 
-function authHeaders(): Record<string, string> {
-  return API_KEY ? { "X-API-Key": API_KEY } : {};
-}
-
 async function readError(res: Response, fallback: string): Promise<string> {
   try {
     const body = await res.json();
@@ -71,9 +56,7 @@ async function readError(res: Response, fallback: string): Promise<string> {
 
 export const api = {
   getDocuments: async (): Promise<{ items: Document[] }> => {
-    const res = await fetch(`${API_URL}/documents`, {
-      headers: authHeaders(),
-    });
+    const res = await fetch(`${API_URL}/documents`);
     if (!res.ok) throw new Error("Failed to fetch documents");
     return res.json();
   },
@@ -83,7 +66,6 @@ export const api = {
     formData.append("file", file);
     const res = await fetch(`${API_URL}/documents`, {
       method: "POST",
-      headers: authHeaders(),
       body: formData,
     });
     if (!res.ok) {
@@ -95,12 +77,21 @@ export const api = {
   deleteDocument: async (id: string) => {
     const res = await fetch(`${API_URL}/documents/${id}`, {
       method: "DELETE",
-      headers: authHeaders(),
     });
     if (!res.ok) {
       throw new Error(await readError(res, "Delete failed"));
     }
     return res.json();
+  },
+
+  /** Deletes the server-side conversation row and its messages. */
+  deleteConversation: async (conversationId: string): Promise<void> => {
+    const res = await fetch(`${API_URL}/conversations/${conversationId}`, {
+      method: "DELETE",
+    });
+    if (!res.ok) {
+      throw new Error(await readError(res, "Delete conversation failed"));
+    }
   },
 
   getHealth: async (): Promise<HealthResponse> => {
@@ -133,7 +124,6 @@ export const api = {
       headers: {
         "Content-Type": "application/json",
         Accept: "text/event-stream",
-        ...authHeaders(),
       },
       body: JSON.stringify(body),
     });

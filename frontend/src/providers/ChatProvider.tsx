@@ -9,6 +9,7 @@ import {
   ReactNode,
 } from "react";
 import { Message } from "@/hooks/useChat";
+import { api } from "@/lib/api";
 
 export type Conversation = {
   id: string;
@@ -23,14 +24,8 @@ type ChatContextType = {
   conversations: Conversation[];
   activeId: string | null;
   setActiveId: (id: string) => void;
-  /** Creates a new chat and returns its client-side ID immediately. */
   createNewChat: () => string;
-  /**
-   * Updates a conversation's messages.
-   * @param chatId  Target chat. Defaults to `activeId` when omitted.
-   */
   updateActiveChat: (messages: Message[], title?: string, chatId?: string) => void;
-  /** Stores the backend conversation ID returned in the metadata event. */
   updateConversationId: (chatId: string, backendId: string) => void;
   deleteChat: (id: string) => void;
 };
@@ -45,7 +40,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [hydrated, setHydrated] = useState(false);
 
-  // Load history + last-active on mount.
   useEffect(() => {
     const savedHistory = localStorage.getItem(STORAGE_KEY_HISTORY);
     const savedActive = localStorage.getItem(STORAGE_KEY_ACTIVE);
@@ -55,14 +49,11 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         const parsed: Conversation[] = JSON.parse(savedHistory);
         setConversations(parsed);
 
-        const stillExists =
-          savedActive && parsed.some((c) => c.id === savedActive);
+        const stillExists = savedActive && parsed.some((c) => c.id === savedActive);
         if (stillExists) {
           setActiveId(savedActive);
         } else if (parsed.length > 0) {
-          const mostRecent = [...parsed].sort(
-            (a, b) => b.updatedAt - a.updatedAt
-          )[0];
+          const mostRecent = [...parsed].sort((a, b) => b.updatedAt - a.updatedAt)[0];
           setActiveId(mostRecent.id);
         }
       } catch (e) {
@@ -72,7 +63,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     setHydrated(true);
   }, []);
 
-  // Persist conversations.
   useEffect(() => {
     if (!hydrated) return;
     if (conversations.length > 0) {
@@ -82,7 +72,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     }
   }, [conversations, hydrated]);
 
-  // Persist activeId.
   useEffect(() => {
     if (!hydrated) return;
     if (activeId) {
@@ -91,6 +80,14 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       localStorage.removeItem(STORAGE_KEY_ACTIVE);
     }
   }, [activeId, hydrated]);
+
+  // Keep activeId valid if the active chat disappears (e.g. after delete).
+  useEffect(() => {
+    if (!activeId) return;
+    if (!conversations.some((c) => c.id === activeId)) {
+      setActiveId(conversations[0]?.id ?? null);
+    }
+  }, [conversations, activeId]);
 
   const createNewChat = useCallback((): string => {
     const newChat: Conversation = {
@@ -102,7 +99,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     };
     setConversations((prev) => [newChat, ...prev]);
     setActiveId(newChat.id);
-    return newChat.id; // ← caller can use this immediately
+    return newChat.id;
   }, []);
 
   const updateActiveChat = useCallback(
@@ -147,21 +144,25 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     []
   );
 
-  const deleteChat = useCallback((id: string) => {
-    setConversations((prev) => {
-      const remaining = prev.filter((c) => c.id !== id);
-      // Side-effect: fix activeId if we just deleted the active chat.
-      setActiveId((currentActive) => {
-        if (currentActive !== id) return currentActive;
-        if (remaining.length === 0) return null;
-        const mostRecent = [...remaining].sort(
-          (a, b) => b.updatedAt - a.updatedAt
-        )[0];
-        return mostRecent.id;
-      });
-      return remaining;
-    });
-  }, []);
+  const deleteChat = useCallback(
+    (id: string) => {
+      // Capture before removing from local state so we know whether the
+      // backend conversation exists at all (chats deleted before the first
+      // turn completes have no server-side row).
+      const chat = conversations.find((c) => c.id === id);
+
+      setConversations((prev) => prev.filter((c) => c.id !== id));
+
+      if (chat?.conversation_id) {
+        // Fire-and-forget: orphaned server rows are a minor leak; failing
+        // the UI deletion because the backend is offline is worse.
+        api.deleteConversation(chat.conversation_id).catch((err) => {
+          console.warn("Failed to delete conversation on server:", err);
+        });
+      }
+    },
+    [conversations]
+  );
 
   return (
     <ChatContext.Provider

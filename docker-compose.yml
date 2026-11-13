@@ -7,6 +7,8 @@ services:
       - "127.0.0.1:6334:6334"
     volumes:
       - qdrant_data:/qdrant/storage
+      # Mounted read-only so recreating the container never re-tunes config.
+      - ./infrastructure/qdrant/config.yaml:/qdrant/config/production.yaml:ro
     healthcheck:
       test: ["CMD-SHELL", "timeout 1 bash -c 'cat < /dev/null > /dev/tcp/localhost/6333' || exit 1"]
       interval: 10s
@@ -20,13 +22,32 @@ services:
       - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
-      - ./infrastructure/redis/redis.conf:/usr/local/etc/redis/redis.conf
+      - ./infrastructure/redis/redis.conf:/usr/local/etc/redis/redis.conf:ro
     command: redis-server /usr/local/etc/redis/redis.conf
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
       timeout: 5s
       retries: 5
+
+  # One-shot schema migration. Backend and worker wait for it to exit 0,
+  # guaranteeing the DB schema exists before they start.
+  migrations:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/backend.Dockerfile
+      target: production
+    restart: "no"
+    env_file:
+      - .env
+    volumes:
+      - data_sqlite:/app/data
+    depends_on:
+      qdrant:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: ["alembic", "upgrade", "head"]
 
   backend:
     build:
@@ -42,7 +63,11 @@ services:
     volumes:
       - data_uploads:/app/data/uploads
       - data_sqlite:/app/data
+      # Persists HuggingFace/fastembed model downloads across rebuilds.
+      - model_cache:/root/.cache
     depends_on:
+      migrations:
+        condition: service_completed_successfully
       qdrant:
         condition: service_healthy
       redis:
@@ -52,7 +77,7 @@ services:
       interval: 15s
       timeout: 5s
       retries: 5
-      start_period: 300s
+      start_period: 180s
 
   worker:
     build:
@@ -64,8 +89,10 @@ services:
     volumes:
       - data_uploads:/app/data/uploads
       - data_sqlite:/app/data
+      - model_cache:/root/.cache
     depends_on:
-      # Worker only needs Qdrant + Redis — not the backend API.
+      migrations:
+        condition: service_completed_successfully
       qdrant:
         condition: service_healthy
       redis:
@@ -75,19 +102,21 @@ services:
     build:
       context: .
       dockerfile: infrastructure/docker/frontend.Dockerfile
+      args:
+        # Baked into the JS bundle at build time by Next.js.
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
     restart: unless-stopped
     ports:
       - "3000:3000"
     environment:
       - NODE_ENV=production
-      - NEXT_PUBLIC_API_URL=http://localhost:8000
     env_file:
       - .env
     depends_on:
       backend:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:3000/"]
+      test: [ "CMD", "wget", "-qO-", "http://localhost:3000/" ]
       interval: 15s
       timeout: 5s
       retries: 3
@@ -98,3 +127,4 @@ volumes:
   redis_data:
   data_uploads:
   data_sqlite:
+  model_cache:

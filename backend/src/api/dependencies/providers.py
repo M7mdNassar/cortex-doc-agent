@@ -16,10 +16,12 @@ from src.application.tools.document_comparison import DocumentComparison
 from src.application.tools.registry import ToolRegistry
 from src.application.tools.table_extractor import TableExtractor
 from src.application.use_cases.ask_question import AskQuestionUseCase
+from src.application.use_cases.delete_conversation import DeleteConversationUseCase
 from src.application.use_cases.delete_document import DeleteDocumentUseCase
 from src.application.use_cases.get_job_status import GetJobStatusUseCase
 from src.application.use_cases.list_documents import ListDocumentsUseCase
 from src.application.use_cases.upload_document import UploadDocumentUseCase
+from src.infrastructure.cache.exact_cache import RedisExactCache
 from src.infrastructure.relational.db import get_db_session
 from src.infrastructure.relational.repositories.conversation_repository import (
     ConversationRepository,
@@ -28,10 +30,10 @@ from src.infrastructure.relational.repositories.document_repository import (
     DocumentRepository,
 )
 from src.infrastructure.relational.repositories.job_repository import JobRepository
-from src.infrastructure.cache.exact_cache import RedisExactCache
 
 if TYPE_CHECKING:
     from src.infrastructure.embeddings.bge_adapter import BGEAdapter
+    from src.infrastructure.embeddings.bm25_adapter import BM25SparseAdapter
     from src.infrastructure.llm.router import LLMRouter
     from src.infrastructure.rerankers.cross_encoder_adapter import CrossEncoderAdapter
     from src.infrastructure.vector_store.qdrant_adapter import QdrantAdapter
@@ -49,6 +51,13 @@ def get_embedder() -> "BGEAdapter":
     from src.infrastructure.embeddings.bge_adapter import BGEAdapter
 
     return BGEAdapter()
+
+
+@lru_cache
+def get_sparse_embedder() -> "BM25SparseAdapter":
+    from src.infrastructure.embeddings.bm25_adapter import BM25SparseAdapter
+
+    return BM25SparseAdapter()
 
 
 @lru_cache
@@ -84,9 +93,18 @@ def get_job_status_uc(session: DBSession) -> GetJobStatusUseCase:
     return GetJobStatusUseCase(JobRepository(session))
 
 
+def get_delete_conversation_uc(session: DBSession) -> DeleteConversationUseCase:
+    return DeleteConversationUseCase(ConversationRepository(session))
+
+
 def get_ask_question_uc(session: DBSession) -> AskQuestionUseCase:
     rewriter = QueryRewriter(get_llm())
-    retriever = RetrieverAgent(get_embedder(), get_vector_store(), get_reranker())
+    retriever = RetrieverAgent(
+        get_embedder(),
+        get_sparse_embedder(),
+        get_vector_store(),
+        get_reranker(),
+    )
 
     registry = ToolRegistry()
     registry.register(Calculator())

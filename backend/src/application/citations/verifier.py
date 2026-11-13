@@ -8,6 +8,7 @@ from src.domain.entities.evidence import EvidencePackage
 logger = structlog.get_logger(__name__)
 
 _FILE_EXT = re.compile(r"\.(pdf|docx|txt|md)$", re.IGNORECASE)
+_DIGITS = re.compile(r"\d+")
 
 
 class CitationVerifier:
@@ -22,9 +23,11 @@ class CitationVerifier:
     """
 
     def __init__(self) -> None:
-        # Matches: [doc.pdf, p. 3], [doc.pdf, p. 3-4], [doc.pdf, pp. 3, 4], [doc.pdf, page 3]
+        # Matches: [doc.pdf, p. 3], [doc.pdf, p. 3-4], [doc.pdf, pp. 3, 4],
+        # [doc.pdf, page 3]
         self.pattern = re.compile(
-            r"[\[【]\s*([^,]+?)\s*,\s*(?:p\.|pp\.|page|pages)\s*(\d+(?:[\s,-]+\d+)*)\s*[\]】]",
+            r"[\[【]\s*([^,]+?)\s*,\s*(?:p\.|pp\.|page|pages)\s*"
+            r"(\d+(?:[\s,-]+\d+)*)\s*[\]】]",
             re.IGNORECASE,
         )
 
@@ -57,14 +60,20 @@ class CitationVerifier:
             doc_identifier = match.group(1).strip()
             page_str = match.group(2)
 
-            # Extract just the first page number to match against chunks
-            # (If they cite 3-4, we verify the chunk exists on page 3)
-            page = int(re.search(r"\d+", page_str).group(0))
+            # The regex guarantees page_str starts with digits
+            # (group 2 = \d+...), but re.search still returns Match | None
+            # statically — use findall and guard the empty case explicitly.
+            digits = _DIGITS.findall(page_str)
+            if not digits:
+                return ""
+
+            # If the answer cites a range (e.g. pp. 3-4), we verify the
+            # first page — the chunk must exist there to be trusted.
+            page = int(digits[0])
 
             chunk = self._find_chunk(doc_identifier, page, evidence)
             if chunk is not None:
                 c_name = chunk.metadata.get("doc_name") or doc_identifier
-                # Normalize the citation to our standard single-page format
                 return f"[{c_name}, p. {page}]"
 
             logger.warning(f"Hallucinated citation stripped: {match.group(0)}")

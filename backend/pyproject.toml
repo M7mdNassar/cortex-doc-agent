@@ -5,30 +5,37 @@ description = "Backend for NLP Doc Chat"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    # Web framework
     "fastapi>=0.109.0",
     "uvicorn[standard]>=0.27.0",
+    "python-multipart>=0.0.7",
+
+    # Config & data
     "pydantic>=2.6.0",
     "pydantic-settings>=2.1.0",
     "sqlalchemy[asyncio]>=2.0.25",
     "aiosqlite>=0.19.0",
     "alembic>=1.13.1",
+
+    # Vector store & cache
     "qdrant-client>=1.7.0",
+    "redis>=5.0.1",
+
+    # ML (dense + sparse + reranker — all via fastembed)
     "fastembed>=0.9.1",
     "onnxruntime==1.23.2; sys_platform == 'darwin' and platform_machine == 'x86_64'",
-    "redis>=5.0.1",
-    "celery>=5.3.6",
-    "structlog>=24.1.0",
-    "opentelemetry-api>=1.22.0",
-    "opentelemetry-sdk>=1.22.0",
-    "httpx>=0.26.0",
-    "python-multipart>=0.0.7",
 
-    # Ingestion & Parsing
-    "pypdf>=4.0.1",
+    # Workers
+    "celery>=5.3.6",
+
+    # Observability
+    "structlog>=24.1.0",
+
+    # Ingestion & parsing
     "python-docx>=1.1.0",
     "pdfplumber>=0.10.3",
 
-    # LLM & Tools
+    # LLM & tools
     "groq>=1.7.0",
     "numexpr>=2.14.2",
     "pandas>=2.2.0",
@@ -38,20 +45,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-ml = [
-    # Skip heavy ML packages on Intel Macs, but install them on Linux/Windows/Docker
-    "sentence-transformers>=2.5.1; sys_platform != 'darwin' or platform_machine != 'x86_64'",
-    "torch>=2.6.0; sys_platform != 'darwin' or platform_machine != 'x86_64'",
-    "rank-bm25>=0.2.2",
-]
-
 dev = [
     "pytest>=8.0.0",
     "pytest-asyncio>=0.23.4",
     "ruff>=0.1.14",
     "mypy>=1.8.0",
-    "import-linter>=2.0",
-    "watchdog>=4.0.0",
     "types-aiofiles>=25.1.0.20261107",
     "pandas-stubs>=2.2.0",
 ]
@@ -61,9 +59,6 @@ package = false
 required-environments = [
     "sys_platform == 'darwin' and platform_machine == 'x86_64'",
 ]
-
-[tool.uv.sources]
-# Can be used later if we host our own packages
 
 [build-system]
 requires = ["hatchling"]

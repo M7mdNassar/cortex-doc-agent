@@ -16,10 +16,14 @@ class CrossEncoderAdapter(Reranker):
         if not chunks:
             return []
 
-        pairs = [(query, chunk.text) for chunk in chunks]
-        scores = await asyncio.to_thread(self.model.predict, pairs)
+        texts = [chunk.text for chunk in chunks]
+
+        def _rerank() -> list[float]:
+            return [float(score) for score in self.model.rerank(query, texts)]
+
+        scores = await asyncio.to_thread(_rerank)
 
         scored = list(zip(chunks, scores, strict=True))
-        scored.sort(key=lambda x: float(x[1]), reverse=True)
+        scored.sort(key=lambda x: x[1], reverse=True)
 
         return [(chunk, float(score)) for chunk, score in scored[:top_k]]

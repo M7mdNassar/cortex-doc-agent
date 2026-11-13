@@ -1,4 +1,15 @@
 services:
+  migrations:
+    build:
+      target: development
+    volumes:
+      - ./backend/src:/app/src
+      - ./backend/alembic.ini:/app/alembic.ini
+      - ./backend/pyproject.toml:/app/pyproject.toml
+      - ./backend/uv.lock:/app/uv.lock
+    environment:
+      - ENV=development
+
   backend:
     build:
       target: development
@@ -7,7 +18,11 @@ services:
       - ./backend/alembic.ini:/app/alembic.ini
       - ./backend/pyproject.toml:/app/pyproject.toml
       - ./backend/uv.lock:/app/uv.lock
-    command: uvicorn src.main:app --host 0.0.0.0 --port 8000 --reload
+    command: >
+      uvicorn src.main:app
+      --host 0.0.0.0 --port 8000
+      --reload
+      --loop uvloop --http httptools
     environment:
       - ENV=development
 
@@ -19,7 +34,11 @@ services:
       - ./backend/alembic.ini:/app/alembic.ini
       - ./backend/pyproject.toml:/app/pyproject.toml
       - ./backend/uv.lock:/app/uv.lock
-    command: celery -A src.worker.main worker --loglevel=info
+    command: >
+      celery -A src.worker.main worker
+      --loglevel=info
+      --concurrency=2
+      --max-tasks-per-child=20
     environment:
       - ENV=development
 

@@ -1,29 +1,19 @@
 from pathlib import Path
 
 import structlog
-from fastembed import SparseTextEmbedding
 
 from src.domain.ports.chunk_repository import ChunkRepository
 from src.domain.ports.document_repository import DocumentRepository
 from src.domain.ports.embedder import Embedder
+from src.domain.ports.sparse_embedder import SparseEmbedder
 from src.domain.ports.vector_store import VectorStore
 from src.domain.value_objects.document_id import DocumentId
-from src.domain.value_objects.sparse_vector import SparseVector
 from src.infrastructure.parsers.factory import parser_factory
 
 from .chunker import Chunker
 from .cleaner import TextCleaner
 
 logger = structlog.get_logger(__name__)
-
-_sparse_model: SparseTextEmbedding | None = None
-
-
-def _get_sparse_model() -> SparseTextEmbedding:
-    global _sparse_model
-    if _sparse_model is None:
-        _sparse_model = SparseTextEmbedding(model_name="Qdrant/bm25")
-    return _sparse_model
 
 
 class IngestionPipeline:
@@ -33,11 +23,13 @@ class IngestionPipeline:
         chunk_repo: ChunkRepository,
         vector_store: VectorStore,
         embedder: Embedder,
+        sparse_embedder: SparseEmbedder,
     ):
         self.doc_repo = doc_repo
         self.chunk_repo = chunk_repo
         self.vector_store = vector_store
         self.embedder = embedder
+        self.sparse_embedder = sparse_embedder
         self.chunker = Chunker()
         self.cleaner = TextCleaner()
 
@@ -67,7 +59,6 @@ class IngestionPipeline:
             # 4. Chunk
             chunks = self.chunker.chunk(doc_id, doc.name, elements, access_tags=doc.access_tags)
 
-            # Guard: empty extraction must not reach the embedder.
             if not chunks:
                 doc.mark_failed(
                     "No extractable content (empty, unparseable, or image-only document)."
@@ -75,16 +66,10 @@ class IngestionPipeline:
                 await self.doc_repo.save(doc)
                 return
 
-            # 5. Embed
+            # 5. Embed (dense + sparse — both offload to threads)
             texts = [c.text for c in chunks]
             dense_vectors = await self.embedder.embed_documents(texts)
-
-            sparse_model = _get_sparse_model()
-            sparse_embeddings = list(sparse_model.embed(texts))
-            sparse_vectors = [
-                SparseVector(indices=e.indices.tolist(), values=e.values.tolist())
-                for e in sparse_embeddings
-            ]
+            sparse_vectors = await self.sparse_embedder.embed_documents(texts)
 
             # 6. Store
             await self.chunk_repo.save_batch(chunks)

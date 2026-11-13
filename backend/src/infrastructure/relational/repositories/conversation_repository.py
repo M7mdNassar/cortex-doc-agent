@@ -16,7 +16,6 @@ class ConversationRepository(IConversationRepository):
         self.session = session
 
     async def save(self, conversation: Conversation) -> None:
-        # Upsert conversation header
         existing = await self.session.get(ConversationModel, conversation.id)
         if not existing:
             self.session.add(
@@ -26,7 +25,7 @@ class ConversationRepository(IConversationRepository):
                 )
             )
 
-        # Replace-all is simple and idempotent for small conversations
+        # Replace-all is simple and idempotent for small conversations.
         await self.session.execute(
             delete(MessageModel).where(MessageModel.conversation_id == conversation.id)
         )
@@ -61,3 +60,11 @@ class ConversationRepository(IConversationRepository):
             user_id=header.user_id,
             messages=messages,
         )
+
+    async def delete(self, conversation_id: str) -> None:
+        model = await self.session.get(ConversationModel, conversation_id)
+        if model:
+            # Cascade removes child messages (relationship cascade configured
+            # on ConversationModel).
+            await self.session.delete(model)
+            await self.session.commit()

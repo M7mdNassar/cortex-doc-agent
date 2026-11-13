@@ -1,3 +1,4 @@
+import asyncio
 import contextlib
 import hashlib
 import uuid
@@ -58,7 +59,6 @@ class UploadDocumentUseCase:
             await self.doc_repo.save(doc)
             await self.job_repo.save(job)
         except IntegrityError:
-            # Another concurrent upload beat us to it.
             existing = await self.doc_repo.get_by_checksum(checksum)
             if existing:
                 with contextlib.suppress(OSError):
@@ -73,9 +73,14 @@ class UploadDocumentUseCase:
                 return existing, dummy_job
             raise
 
-        # 5. Enqueue with job_id so the worker can update status.
+        # 5. Enqueue without blocking the request coroutine on broker I/O.
         from src.infrastructure.queue.tasks import ingest_document_task
 
-        ingest_document_task.delay(str(doc_id), str(save_path), job.job_id)
+        await asyncio.to_thread(
+            ingest_document_task.delay,
+            str(doc_id),
+            str(save_path),
+            job.job_id,
+        )
 
         return doc, job

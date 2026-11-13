@@ -1,6 +1,6 @@
 "use client";
 
-import React, { ReactNode } from "react";
+import React, { ReactElement, ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkBreaks from "remark-breaks";
@@ -11,6 +11,13 @@ import { Citation } from "@/lib/api";
 
 const CITATION_REGEX = /[\[【]([^,]+?),\s*p\.\s*(\d+)[\]】]/g;
 const FILE_EXT = /\.(pdf|docx|txt|md)$/i;
+
+/**
+ * Elements whose text must NOT be scanned for citations.
+ *  - code / pre : literal code blocks
+ *  - a          : nesting <button> inside <a> is invalid HTML
+ */
+const SKIP_RECURSION = new Set(["code", "pre", "a"]);
 
 function normalizeName(s: string): string {
   return s.toLowerCase().replace(FILE_EXT, "").trim();
@@ -92,10 +99,30 @@ export function MessageBubble({
     return result;
   };
 
+  /**
+   * Recursively walks the markdown AST and splits string nodes on
+   * `[doc, p. N]`. Recursing into inline formatting (strong, em, del,
+   * etc.) means citations wrapped in **bold** or *italic* are still
+   * converted to buttons — previously they rendered as plain text
+   * because only top-level string children were scanned.
+   */
   const processChildren = (children: ReactNode): ReactNode => {
     return React.Children.map(children, (child) => {
       if (typeof child === "string") {
         return processText(child);
+      }
+      if (React.isValidElement(child)) {
+        const el = child as ReactElement<{ children?: ReactNode }>;
+        const type = el.type;
+        if (typeof type === "string" && SKIP_RECURSION.has(type)) {
+          return child;
+        }
+        if (el.props.children === undefined) {
+          return child;
+        }
+        return React.cloneElement(el, {
+          children: processChildren(el.props.children),
+        });
       }
       return child;
     });
@@ -140,11 +167,9 @@ export function MessageBubble({
               <ReactMarkdown
                 remarkPlugins={[remarkGfm, remarkBreaks]}
                 components={{
-                  // 1. Paragraphs
                   p: ({ children }) => (
                     <p className="mb-3 leading-relaxed">{processChildren(children)}</p>
                   ),
-                  // 2. Lists
                   ul: ({ children }) => (
                     <ul className="list-disc list-outside space-y-1 my-3 ml-4">{children}</ul>
                   ),
@@ -154,7 +179,6 @@ export function MessageBubble({
                   li: ({ children }) => (
                     <li className="pl-1">{processChildren(children)}</li>
                   ),
-                  // 3. Tables (Explicit Styling)
                   table: ({ children }) => (
                     <div className="overflow-x-auto my-4 rounded-lg border border-white/20">
                       <table className="w-full text-sm text-left border-collapse">
@@ -181,7 +205,6 @@ export function MessageBubble({
                       {processChildren(children)}
                     </td>
                   ),
-                  // 4. Headings & Code blocks
                   h1: ({ children }) => <h1 className="text-xl font-bold mt-4 mb-2">{children}</h1>,
                   h2: ({ children }) => <h2 className="text-lg font-bold mt-4 mb-2">{children}</h2>,
                   h3: ({ children }) => <h3 className="text-md font-bold mt-3 mb-2">{children}</h3>,

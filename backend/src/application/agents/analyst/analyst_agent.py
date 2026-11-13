@@ -1,5 +1,6 @@
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable
+from typing import Any
 
 import structlog
 
@@ -28,7 +29,10 @@ class AnalystAgent:
         self.registry = registry
 
     async def analyze(
-        self, question: str, evidence: EvidencePackage, on_tool_call: Callable[[str], Awaitable[None]] | None = None
+        self,
+        question: str,
+        evidence: EvidencePackage,
+        on_tool_call: Callable[[str], Awaitable[None]] | None = None,
     ) -> AnalysisResult:
         if evidence.is_empty:
             return AnalysisResult(False, "No documents found.", follow_up_query=question)
@@ -106,33 +110,59 @@ class AnalystAgent:
         return context
 
     def _build_tools_schema(self) -> list[dict[str, Any]]:
-        tools = []
-        for tool in self.registry._tools.values():
-            tools.append({
+        tools: list[dict[str, Any]] = []
+        for tool in self.registry.tools:
+            tools.append(
+                {
+                    "type": "function",
+                    "function": {
+                        "name": tool.name,
+                        "description": tool.description,
+                        "parameters": tool.parameters_schema,
+                    },
+                }
+            )
+
+        tools.append(
+            {
                 "type": "function",
                 "function": {
-                    "name": tool.name,
-                    "description": tool.description,
-                    "parameters": tool.parameters_schema,
-                }
-            })
-
-        tools.append({
-            "type": "function",
-            "function": {
-                "name": "finish",
-                "description": "Call this when you have gathered enough evidence to answer, or if you determine it is impossible.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "has_enough_evidence": {"type": "boolean", "description": "True if you are ready to answer."},
-                        "missing_info": {"type": "string", "description": "What is missing if you cannot answer. MUST pass an empty string '' if none."},
-                        "follow_up_query": {"type": "string", "description": "A NEW search query if you need more info. MUST pass an empty string '' if none."}
+                    "name": "finish",
+                    "description": (
+                        "Call this when you have gathered enough evidence to answer, "
+                        "or if you determine it is impossible."
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "has_enough_evidence": {
+                                "type": "boolean",
+                                "description": "True if you are ready to answer.",
+                            },
+                            "missing_info": {
+                                "type": "string",
+                                "description": (
+                                    "What is missing if you cannot answer. "
+                                    "MUST pass an empty string '' if none."
+                                ),
+                            },
+                            "follow_up_query": {
+                                "type": "string",
+                                "description": (
+                                    "A NEW search query if you need more info. "
+                                    "MUST pass an empty string '' if none."
+                                ),
+                            },
+                        },
+                        "required": [
+                            "has_enough_evidence",
+                            "missing_info",
+                            "follow_up_query",
+                        ],
                     },
-                    "required": ["has_enough_evidence", "missing_info", "follow_up_query"]
-                }
+                },
             }
-        })
+        )
         return tools
 
     def _build_system_prompt(self) -> str:

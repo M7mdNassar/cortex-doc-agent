@@ -89,7 +89,8 @@ class AnswerAgent:
     ) -> str:
         prompt = self._build_prompt(question, evidence, analysis_context)
         budget = TokenBudget(max_tokens=2000)
-        return await self.llm.generate(prompt, self.SYSTEM_PROMPT, budget)
+        response = await self.llm.generate(prompt, self.SYSTEM_PROMPT, budget)
+        return response.content or ""
 
     async def stream(
         self, question: str, evidence: EvidencePackage, analysis_context: str = ""

@@ -6,6 +6,7 @@ from src.application.ingestion.pipeline import IngestionPipeline
 from src.domain.entities.job import JobStatus
 from src.domain.value_objects.document_id import DocumentId
 from src.infrastructure.embeddings.bge_adapter import BGEAdapter
+from src.infrastructure.embeddings.bm25_adapter import BM25SparseAdapter
 from src.infrastructure.queue.celery_app import celery_app
 from src.infrastructure.relational.db import AsyncSessionLocal
 from src.infrastructure.relational.repositories.chunk_repository import ChunkRepository
@@ -33,7 +34,6 @@ async def _update_job_status(job_id: str, status: JobStatus, error: str | None =
 
 async def _ingest_document_async(document_id: str, file_path: str, job_id: str) -> None:
     logger.info(f"Starting ingestion for {document_id} (job {job_id})")
-
     await _update_job_status(job_id, JobStatus.PROCESSING)
 
     try:
@@ -42,12 +42,14 @@ async def _ingest_document_async(document_id: str, file_path: str, job_id: str) 
             chunk_repo = ChunkRepository(session)
             vector_store = QdrantAdapter()
             embedder = BGEAdapter()
+            sparse_embedder = BM25SparseAdapter()
 
             pipeline = IngestionPipeline(
                 doc_repo=doc_repo,
                 chunk_repo=chunk_repo,
                 vector_store=vector_store,
                 embedder=embedder,
+                sparse_embedder=sparse_embedder,
             )
 
             await pipeline.run(DocumentId(document_id), file_path)

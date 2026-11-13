@@ -11,34 +11,27 @@ logger = structlog.get_logger(__name__)
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     logger.info("Starting up application...")
 
-    # 1. Warm up ML models
+    # 1. Warm up dense + reranker models (both fastembed/ONNX)
     try:
         from src.infrastructure.embeddings.model_loader import embedding_loader
         from src.infrastructure.rerankers.model_loader import reranker_loader
 
         embedding_loader.load()
         reranker_loader.load()
-        logger.info("ML models loaded successfully.")
-    except ImportError:
-        logger.warning(
-            "PyTorch/sentence-transformers not found. Skipping model warmup. "
-            "(Expected when running locally on Intel Mac without Docker.)"
-        )
+        logger.info("Dense + reranker models loaded successfully.")
     except Exception as e:
         logger.error(f"Error loading ML models: {e}")
 
-    # 2. Warm up sparse BM25 model (used by retriever on every /chat call)
+    # 2. Warm up sparse BM25 (shared by retriever + ingestion)
     try:
-        from src.application.agents.retriever.retriever_agent import (
-            _get_sparse_model,
-        )
+        from src.api.dependencies.providers import get_sparse_embedder
 
-        _get_sparse_model()
+        get_sparse_embedder()
         logger.info("Sparse BM25 model warmed.")
     except Exception as e:
         logger.warning(f"Sparse BM25 warmup failed: {e}")
 
-    # 3. Initialize Qdrant (use the cached singleton, not a throwaway client)
+    # 3. Initialize Qdrant (use the cached singleton)
     try:
         from src.api.dependencies.providers import get_vector_store
         from src.infrastructure.vector_store.collections import (
