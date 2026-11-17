@@ -50,10 +50,25 @@ async def test_orchestrator_happy_path(sample_chunks):
         accumulated_context="Calculated average: 87.5",
     )
 
-    mock_answer = _make_answer_agent(["The answer is ", "87.5% ", "[doc_123456789, p. 1]."])
+    # M7: cite BOTH chunks so the post-verification citation filter yields
+    # two entries. Before M7, every evidence chunk appeared as a citation
+    # regardless of whether it was actually referenced.
+    mock_answer = _make_answer_agent(
+        [
+            "The answer is ",
+            "87.5% ",
+            "[doc_123456789, p. 1] and [doc_123456789, p. 2].",
+        ]
+    )
 
     mock_verifier = MagicMock()
     mock_verifier.verify_and_fix.side_effect = lambda x, _evidence: x
+    # Provide real extract/match so M7's citation filter can run in the test.
+    from src.application.citations.verifier import CitationVerifier
+
+    real_verifier = CitationVerifier()
+    mock_verifier.extract_cited_pairs = real_verifier.extract_cited_pairs
+    mock_verifier.chunk_was_cited = real_verifier.chunk_was_cited
 
     orchestrator = Orchestrator(
         mock_rewriter, mock_retriever, mock_analyst, mock_answer, mock_verifier
@@ -105,6 +120,13 @@ async def test_orchestrator_feedback_loop(sample_chunks):
     mock_answer = _make_answer_agent(["Final answer."])
     mock_verifier = MagicMock()
     mock_verifier.verify_and_fix.side_effect = lambda x, _evidence: x
+    # M7: no citations in the answer → citations list is empty (real
+    # extract_cited_pairs returns the empty set).
+    from src.application.citations.verifier import CitationVerifier
+
+    real_verifier = CitationVerifier()
+    mock_verifier.extract_cited_pairs = real_verifier.extract_cited_pairs
+    mock_verifier.chunk_was_cited = real_verifier.chunk_was_cited
 
     orchestrator = Orchestrator(
         mock_rewriter, mock_retriever, mock_analyst, mock_answer, mock_verifier
@@ -129,7 +151,9 @@ async def test_orchestrator_feedback_loop_runs_even_after_tool_use(sample_chunks
     """
     mock_rewriter = AsyncMock()
     mock_rewriter.rewrite.return_value = RewrittenQuery(
-        query="accuracy", resolved_question="Compare accuracy across papers", filters={}
+        query="accuracy",
+        resolved_question="Compare accuracy across papers",
+        filters={},
     )
 
     mock_retriever = AsyncMock()
@@ -154,6 +178,11 @@ async def test_orchestrator_feedback_loop_runs_even_after_tool_use(sample_chunks
     mock_answer = _make_answer_agent(["ok"])
     mock_verifier = MagicMock()
     mock_verifier.verify_and_fix.side_effect = lambda x, _evidence: x
+    from src.application.citations.verifier import CitationVerifier
+
+    real_verifier = CitationVerifier()
+    mock_verifier.extract_cited_pairs = real_verifier.extract_cited_pairs
+    mock_verifier.chunk_was_cited = real_verifier.chunk_was_cited
 
     orchestrator = Orchestrator(
         mock_rewriter, mock_retriever, mock_analyst, mock_answer, mock_verifier

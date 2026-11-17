@@ -1,3 +1,4 @@
+import hashlib
 import re
 from typing import Any
 
@@ -8,6 +9,10 @@ from src.domain.value_objects.parsed_element import ParsedElement
 
 # Sentence boundary: punctuation followed by whitespace + capital/digit/quote.
 _SENTENCE_END = re.compile(r'(?<=[.!?])\s+(?=[A-Z0-9"\'(\[])')
+
+# A numbered list marker is the *entire* current sentence, e.g. "1." / "12."
+# — matched against the current piece, not the accumulated prefix.
+_LIST_MARKER = re.compile(r"\d{1,2}\.")
 
 # Common abbreviations whose trailing period must NOT end a sentence.
 _ABBREVIATIONS = frozenset(
@@ -66,7 +71,8 @@ def split_sentences(text: str) -> list[str]:
     Rules:
       - A sentence ends at . ! ? followed by whitespace + capital/digit/quote.
       - Abbreviations ("Dr.", "etc.") do NOT end a sentence.
-      - Numbered list markers ("1.", "2.") do NOT split (they belong to the item).
+      - Numbered list markers ("1.", "2.") do NOT split — but sentences that
+        merely *end* in a number ("The result is 5.") DO split.
     """
     if not text.strip():
         return []
@@ -75,22 +81,20 @@ def split_sentences(text: str) -> list[str]:
     last_end = 0
 
     for m in _SENTENCE_END.finditer(text):
-        pre = text[: m.start()]
-        tail = pre.rstrip()
-
-        # Skip abbreviation endings ("Dr.", "etc.") — do not split here.
+        tail = text[: m.start()].rstrip()
         word = re.search(r"([A-Za-z]+)\.$", tail)
         if word and word.group(1).lower() in _ABBREVIATIONS:
             continue
 
-        # Skip list markers ("1.", "12.") — they belong to the next item.
-        num = re.search(r"(\d{1,2})\.$", tail)
-        if num:
+        # Only skip when the CURRENT sentence is itself a bare marker like
+        # "1." or "12." A sentence like "The result is 5." is a real
+        # sentence and must split (C3).
+        current = text[last_end : m.start()].strip()
+        if _LIST_MARKER.fullmatch(current):
             continue
 
-        sentence = text[last_end : m.start()].strip()
-        if sentence:
-            pieces.append(sentence)
+        if current:
+            pieces.append(current)
         last_end = m.end()
 
     remainder = text[last_end:].strip()
@@ -101,15 +105,16 @@ def split_sentences(text: str) -> list[str]:
 
 
 class Chunker:
-    """Sentence-aware chunker.
+    """Sentence-aware chunker with deterministic chunk IDs.
 
     Design goals:
       * Never split mid-sentence (unless a single sentence is larger than
         chunk_size — then split at word boundaries as a last resort).
       * Preserve semantic overlap between adjacent chunks.
       * Treat tables as atomic units — splitting destroys their meaning, and
-        table chunks are flagged with metadata["is_table"]=True so downstream
-        stages (Qdrant payload, EvidencePackage.tables) can identify them.
+        table chunks are flagged with metadata["is_table"]=True.
+      * Deterministic IDs: a retry of the same document MUST produce the same
+        set of ChunkIds, so `save_batch` and `upsert` are idempotent (H5).
     """
 
     def __init__(self, chunk_size: int = 1500, overlap: int = 200):
@@ -135,11 +140,11 @@ class Chunker:
             if el.is_table:
                 text = el.text.strip()
                 if text:
-                    # Table chunks carry is_table=True so the vector store
-                    # and EvidencePackage can identify them later.
                     md = dict(metadata_base)
                     md["is_table"] = True
-                    chunks.append(self._make_chunk(doc_id, text, el.page, el.section, md))
+                    chunks.append(
+                        self._make_chunk(doc_id, text, el.page, el.section, md, len(chunks))
+                    )
                 continue
 
             sentences = split_sentences(el.text)
@@ -148,7 +153,14 @@ class Chunker:
 
             for text in self._pack(sentences):
                 chunks.append(
-                    self._make_chunk(doc_id, text, el.page, el.section, dict(metadata_base))
+                    self._make_chunk(
+                        doc_id,
+                        text,
+                        el.page,
+                        el.section,
+                        dict(metadata_base),
+                        len(chunks),
+                    )
                 )
 
         return chunks
@@ -164,9 +176,14 @@ class Chunker:
         page: int,
         section: str | None,
         metadata_base: dict[str, Any],
+        index: int,
     ) -> Chunk:
+        # Deterministic ID → idempotent re-ingestion (H5). Content can't change
+        # for a given doc_id because checksum dedup blocks re-uploads of
+        # different content, so hashing here is safe.
+        digest = hashlib.sha256(f"{doc_id}|{page}|{index}|{text[:64]}".encode()).hexdigest()[:32]
         return Chunk(
-            id=ChunkId.generate(),
+            id=ChunkId(f"chunk_{digest}"),
             document_id=doc_id,
             text=text,
             page=page,
@@ -194,8 +211,18 @@ class Chunker:
             if buffer and buffer_len + added > self.chunk_size:
                 chunks.append(" ".join(buffer))
                 seed = self._tail_overlap(buffer)
-                buffer = [seed, sent] if seed else [sent]
-                buffer_len = (len(seed) + 1 if seed else 0) + sent_len
+                # H7: overlap must not push the new chunk over chunk_size.
+                if seed:
+                    candidate = [seed, sent]
+                    candidate_len = len(seed) + 1 + sent_len
+                    if candidate_len > self.chunk_size:
+                        candidate = [sent]
+                        candidate_len = sent_len
+                else:
+                    candidate = [sent]
+                    candidate_len = sent_len
+                buffer = candidate
+                buffer_len = candidate_len
             else:
                 buffer.append(sent)
                 buffer_len += added

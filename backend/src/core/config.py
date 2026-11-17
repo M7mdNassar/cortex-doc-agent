@@ -20,8 +20,11 @@ class Settings(BaseSettings):
     LOG_LEVEL: str = Field(default="info")
     DATA_DIR: str = Field(default="/app/data")
 
-    # Models
+    # Models — EMBEDDING_DIM must match the chosen EMBEDDING_MODEL.
+    # bge-small-* → 384; bge-base-* / bge-large-* → 768 / 1024. Keep these
+    # two fields adjacent and reviewed together (M9).
     EMBEDDING_MODEL: str = Field(default="BAAI/bge-small-en-v1.5")
+    EMBEDDING_DIM: int = Field(default=384)
     RERANKER_MODEL: str = Field(default="BAAI/bge-reranker-base")
 
 

@@ -2,6 +2,8 @@ from pathlib import Path
 
 import structlog
 
+from src.domain.entities.document import DocumentStatus
+from src.domain.exceptions import IngestionError
 from src.domain.ports.chunk_repository import ChunkRepository
 from src.domain.ports.document_repository import DocumentRepository
 from src.domain.ports.embedder import Embedder
@@ -17,6 +19,15 @@ logger = structlog.get_logger(__name__)
 
 
 class IngestionPipeline:
+    """Parse → clean → chunk → embed → persist a document.
+
+    Contract:
+      * Returns normally **iff** the document ended up ``INDEXED``.
+      * On any failure, the document is marked ``FAILED`` in the DB and an
+        ``IngestionError`` is raised. Callers (see ``tasks``) use this to
+        decide whether the associated ``Job`` is ``COMPLETED`` or ``FAILED``.
+    """
+
     def __init__(
         self,
         doc_repo: DocumentRepository,
@@ -36,13 +47,23 @@ class IngestionPipeline:
     async def run(self, doc_id: DocumentId, file_path: str) -> None:
         doc = await self.doc_repo.get(doc_id)
         if not doc:
-            logger.error(f"Document {doc_id} not found.")
+            raise IngestionError(f"Document {doc_id} not found.")
+
+        # Idempotency: a retried task that arrives after a previous success
+        # must not re-parse / re-embed / re-upsert. This is the only status
+        # for which we short-circuit; FAILED / PARSING / EMBEDDING all allow
+        # recovery attempts (see Document.mark_parsing).
+        if doc.status == DocumentStatus.INDEXED:
+            logger.info(f"Document {doc_id} is already INDEXED — skipping re-ingestion.")
             return
 
-        try:
-            doc.mark_parsing()
-            await self.doc_repo.save(doc)
+        # Transition to PARSING *outside* the try: if this raises (e.g. the
+        # doc is in an unexpected state), we must NOT overwrite its status
+        # with FAILED — that would corrupt a document we don't understand.
+        doc.mark_parsing()
+        await self.doc_repo.save(doc)
 
+        try:
             # 1. Parse
             path = Path(file_path)
             parser = parser_factory.get_parser(doc.file_type)
@@ -60,11 +81,10 @@ class IngestionPipeline:
             chunks = self.chunker.chunk(doc_id, doc.name, elements, access_tags=doc.access_tags)
 
             if not chunks:
-                doc.mark_failed(
-                    "No extractable content (empty, unparseable, or image-only document)."
-                )
+                reason = "No extractable content (empty, unparseable, or image-only document)."
+                doc.mark_failed(reason)
                 await self.doc_repo.save(doc)
-                return
+                raise IngestionError(reason)
 
             # 5. Embed (dense + sparse — both offload to threads)
             texts = [c.text for c in chunks]
@@ -75,9 +95,13 @@ class IngestionPipeline:
             await self.chunk_repo.save_batch(chunks)
             await self.vector_store.upsert(chunks, dense_vectors, sparse_vectors)
 
-            # 7. Mark Indexed
+            # 7. Mark indexed
             doc.mark_indexed()
             await self.doc_repo.save(doc)
+
+        except IngestionError:
+            # Already marked FAILED above (empty-chunks case) — propagate.
+            raise
 
         except Exception as e:
             logger.exception(f"Ingestion failed for {doc_id}: {e}")
@@ -85,4 +109,5 @@ class IngestionPipeline:
                 doc.mark_failed(str(e))
                 await self.doc_repo.save(doc)
             except Exception as save_err:
-                logger.error(f"Failed to persist failure state: {save_err}")
+                logger.error(f"Failed to persist failure state for {doc_id}: {save_err}")
+            raise IngestionError(f"Ingestion failed: {e}") from e

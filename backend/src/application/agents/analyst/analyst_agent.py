@@ -35,7 +35,15 @@ class AnalystAgent:
         on_tool_call: Callable[[str], Awaitable[None]] | None = None,
     ) -> AnalysisResult:
         if evidence.is_empty:
-            return AnalysisResult(False, "No documents found.", follow_up_query=question)
+            # M5: return empty follow_up_query so the Orchestrator falls
+            # through to missing_info — which matches _STOP_PHRASES and
+            # terminates the feedback loop instead of re-running the same
+            # empty retrieval N times.
+            return AnalysisResult(
+                has_enough_evidence=False,
+                missing_info="No documents found.",
+                follow_up_query="",
+            )
 
         context = self._build_context(evidence)
         tools = self._build_tools_schema()

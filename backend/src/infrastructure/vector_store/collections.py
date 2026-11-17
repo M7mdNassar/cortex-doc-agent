@@ -7,6 +7,8 @@ from qdrant_client.models import (
     VectorParams,
 )
 
+from src.core.config import settings
+
 from .schema import (
     COLLECTION_NAME,
     DENSE_VECTOR_NAME,
@@ -26,10 +28,15 @@ async def init_qdrant_collections(client: AsyncQdrantClient) -> None:
         logger.info(f"Collection {COLLECTION_NAME} already exists.")
         return
 
-    logger.info(f"Creating collection {COLLECTION_NAME}...")
+    # Dimension must match settings.EMBEDDING_DIM (M9). If EMBEDDING_MODEL is
+    # switched without updating EMBEDDING_DIM, upsert will fail loudly on the
+    # first ingestion — better than silent mismatched vectors.
+    logger.info(f"Creating collection {COLLECTION_NAME} (dense_dim={settings.EMBEDDING_DIM})...")
     await client.create_collection(
         collection_name=COLLECTION_NAME,
-        vectors_config={DENSE_VECTOR_NAME: VectorParams(size=384, distance=Distance.COSINE)},
+        vectors_config={
+            DENSE_VECTOR_NAME: VectorParams(size=settings.EMBEDDING_DIM, distance=Distance.COSINE)
+        },
         sparse_vectors_config={SPARSE_VECTOR_NAME: SparseVectorParams()},
     )
 

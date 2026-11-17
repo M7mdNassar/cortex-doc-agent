@@ -23,6 +23,9 @@ from src.application.use_cases.list_documents import ListDocumentsUseCase
 from src.application.use_cases.upload_document import UploadDocumentUseCase
 from src.infrastructure.cache.exact_cache import RedisExactCache
 from src.infrastructure.relational.db import get_db_session
+from src.infrastructure.relational.repositories.chunk_repository import (
+    ChunkRepository,
+)
 from src.infrastructure.relational.repositories.conversation_repository import (
     ConversationRepository,
 )
@@ -86,7 +89,11 @@ def get_list_docs_uc(session: DBSession) -> ListDocumentsUseCase:
 
 
 def get_delete_doc_uc(session: DBSession) -> DeleteDocumentUseCase:
-    return DeleteDocumentUseCase(DocumentRepository(session), get_vector_store())
+    return DeleteDocumentUseCase(
+        DocumentRepository(session),
+        ChunkRepository(session),
+        get_vector_store(),
+    )
 
 
 def get_job_status_uc(session: DBSession) -> GetJobStatusUseCase:

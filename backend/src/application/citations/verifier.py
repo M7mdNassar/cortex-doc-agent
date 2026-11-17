@@ -60,15 +60,10 @@ class CitationVerifier:
             doc_identifier = match.group(1).strip()
             page_str = match.group(2)
 
-            # The regex guarantees page_str starts with digits
-            # (group 2 = \d+...), but re.search still returns Match | None
-            # statically — use findall and guard the empty case explicitly.
             digits = _DIGITS.findall(page_str)
             if not digits:
                 return ""
 
-            # If the answer cites a range (e.g. pp. 3-4), we verify the
-            # first page — the chunk must exist there to be trusted.
             page = int(digits[0])
 
             chunk = self._find_chunk(doc_identifier, page, evidence)
@@ -80,3 +75,38 @@ class CitationVerifier:
             return ""
 
         return self.pattern.sub(replace_match, answer)
+
+    # ------------------------------------------------------------------ #
+    # M7 helpers — used by the Orchestrator to derive citations from the
+    # *verified* answer rather than from the raw evidence set.
+    # ------------------------------------------------------------------ #
+
+    def extract_cited_pairs(self, answer: str) -> set[tuple[str, int]]:
+        """Return (normalized_doc_identifier, page) for every citation in ``answer``.
+
+        Uses the same normalization as ``verify_and_fix`` so a citation that
+        survived verification will always match here.
+        """
+        pairs: set[tuple[str, int]] = set()
+        for m in self.pattern.finditer(answer):
+            doc_ident = self._normalize(m.group(1).strip())
+            digits = _DIGITS.findall(m.group(2))
+            if digits and doc_ident:
+                pairs.add((doc_ident, int(digits[0])))
+        return pairs
+
+    def chunk_was_cited(self, chunk: Chunk, cited_pairs: set[tuple[str, int]]) -> bool:
+        """True if ``chunk``'s (doc, page) matches one of the cited pairs.
+
+        Mirrors ``_find_chunk``'s matching rules so a citation that survived
+        ``verify_and_fix`` will always map to exactly one chunk here.
+        """
+        for doc_ident, page in cited_pairs:
+            if chunk.page != page:
+                continue
+            c_name = chunk.metadata.get("doc_name", "")
+            if c_name and self._normalize(c_name) == doc_ident:
+                return True
+            if str(chunk.document_id) == doc_ident:
+                return True
+        return False

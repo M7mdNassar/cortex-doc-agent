@@ -10,7 +10,6 @@ from src.domain.entities.table import Table
 from src.domain.exceptions import DomainError
 from src.domain.ports.vector_store import VectorStore
 from src.domain.value_objects.chunk_id import ChunkId
-from src.domain.value_objects.confidence import Confidence
 from src.domain.value_objects.document_id import DocumentId
 from src.domain.value_objects.filters import ALLOWED_FILTER_KEYS
 from src.domain.value_objects.page_range import PageRange
@@ -20,6 +19,7 @@ from .schema import (
     COLLECTION_NAME,
     DENSE_VECTOR_NAME,
     PAYLOAD_ACCESS_TAGS,
+    PAYLOAD_CHUNK_ID,
     PAYLOAD_DOC_ID,
     PAYLOAD_DOC_NAME,
     PAYLOAD_PAGE,
@@ -47,7 +47,7 @@ class QdrantAdapter(VectorStore):
 
         points = []
         for chunk, dense, sparse in zip(chunks, dense_vectors, sparse_vectors, strict=True):
-            safe_point_id = str(chunk.id).replace("chunk_", "")
+            safe_point_id = str(chunk.id).removeprefix("chunk_")
 
             points.append(
                 models.PointStruct(
@@ -59,7 +59,7 @@ class QdrantAdapter(VectorStore):
                         ),
                     },
                     payload={
-                        "chunk_id": str(chunk.id),
+                        PAYLOAD_CHUNK_ID: str(chunk.id),
                         PAYLOAD_DOC_ID: str(chunk.document_id),
                         PAYLOAD_DOC_NAME: chunk.metadata.get("doc_name", "unknown.pdf"),
                         PAYLOAD_PAGE: chunk.page,
@@ -92,7 +92,6 @@ class QdrantAdapter(VectorStore):
                 )
             )
 
-        # doc_names takes priority over doc_name; use exact MatchAny.
         doc_names = filters.get("doc_names")
         if not doc_names and (doc_name := filters.get("doc_name")):
             doc_names = [doc_name]
@@ -105,7 +104,11 @@ class QdrantAdapter(VectorStore):
                 )
             )
 
-        if page := filters.get("page"):
+        # Note: `page` (like all ints here) uses `is not None` to distinguish
+        # a legitimate 0 from a missing value. Pages are 1-based in practice,
+        # so `0` still ends up filtered out by the page >= 1 checks below —
+        # but the filter construction itself is honest about what was passed.
+        if (page := filters.get("page")) is not None:
             must_conditions.append(
                 models.FieldCondition(
                     key=PAYLOAD_PAGE,
@@ -171,7 +174,7 @@ class QdrantAdapter(VectorStore):
             payload = point.payload or {}
             try:
                 doc_id_str = payload.get(PAYLOAD_DOC_ID, "")
-                chunk_id_str = payload.get("chunk_id", "")
+                chunk_id_str = payload.get(PAYLOAD_CHUNK_ID, "")
                 if not doc_id_str or not chunk_id_str:
                     logger.warning(f"Skipping malformed point {point.id}")
                     continue
@@ -211,7 +214,10 @@ class QdrantAdapter(VectorStore):
                             document_id=doc_id,
                             page_range=PageRange(start=page, end=page),
                             markdown_content=text,
-                            confidence=Confidence(1.0),
+                            # M8: confidence is left None. Qdrant only stores
+                            # what the parser chose to persist; there is no
+                            # source of truth for a per-table confidence at
+                            # read time, so we do not fabricate one.
                             section=section,
                         )
                     )

@@ -27,16 +27,39 @@ from src.domain.value_objects.rewritten_query import RewrittenQuery
 
 logger = structlog.get_logger(__name__)
 
+# Expanded to cover common variants: "hi there", "hello everyone",
+# "thanks a lot", "good morning", etc. The optional "there/all/everyone"
+# suffix is the only trailing word we allow — real questions like
+# "hello world, explain..." still hit RAG.
 _CHITCHAT_PATTERN = re.compile(
-    r"^(hi|hello|hey|greetings|good\s*(morning|afternoon|evening)|"
-    r"what('?s|\s+is)\s+up|how\s+are\s+you|how('?s|\s+is)\s+it\s+going|"
-    r"who\s+are\s+you|what\s+can\s+you\s+do|thanks|thank\s+you|bye|goodbye)"
+    r"^(?:hi|hello|hey|greetings|howdy|yo|sup|"
+    r"good\s*(?:morning|afternoon|evening|day)|"
+    r"what(?:'?s|\s+is)\s+up|how\s+are\s+you|how(?:'?s|\s+is)\s+it\s+going|"
+    r"who\s+are\s+you|what\s+can\s+you\s+do|"
+    r"thanks(?:\s+(?:a\s+lot|so\s+much|very\s+much))?|"
+    r"thank\s+you(?:\s+(?:so\s+much|very\s+much))?|"
+    r"bye|goodbye|see\s+you|cheers)"
+    r"(?:\s+(?:there|all|everyone))?"
     r"[\s!?.,]*$",
     re.IGNORECASE,
 )
 
-# Messages that mean "stop retrying — the query itself is unfixable".
-_STOP_PHRASES = ("fail", "cannot", "can not", "no document", "no evidence")
+# Narrow set of phrases that mean "the query itself is unfixable".
+# Bare substrings like "fail"/"cannot" were matching legitimate missing_info
+# ("the failure rate of model B") and short-circuiting the loop (C2).
+_STOP_PHRASES: tuple[str, ...] = (
+    "no documents",
+    "no document found",
+    "no evidence",
+)
+_STOP_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(rf"\b{re.escape(p)}\b", re.IGNORECASE) for p in _STOP_PHRASES
+)
+
+
+def _is_stop_phrase(text: str) -> bool:
+    return any(p.search(text) for p in _STOP_PATTERNS)
+
 
 _CACHE_TTL_SECONDS = 3600
 
@@ -96,7 +119,6 @@ class Orchestrator:
     async def _run_rag_with_cache(
         self, question: str, conversation_id: str
     ) -> AsyncGenerator[str, None]:
-        """Rewrite the question, then serve from cache or run the agents."""
         history = await self._load_history(conversation_id)
         available_docs = await self._get_available_docs()
 
@@ -104,10 +126,18 @@ class Orchestrator:
             question, available_docs=available_docs, history=history
         )
 
-        cache_key = self._compute_cache_key(rewritten.resolved_question, available_docs)
+        cache_key = self._compute_cache_key(
+            rewritten.resolved_question, available_docs, rewritten.filters
+        )
 
         if self.cache:
-            cached = await self.cache.get(cache_key)
+            try:
+                cached = await self.cache.get(cache_key)
+            except Exception as e:
+                # Cache is best-effort — Redis blips must never fail the stream.
+                logger.warning(f"Cache lookup failed, continuing without cache: {e}")
+                cached = None
+
             if cached and "events" in cached:
                 logger.info(f"⚡ Cache hit for: {rewritten.resolved_question}")
                 async for chunk in self._replay_from_cache(cached, conversation_id, question):
@@ -123,7 +153,6 @@ class Orchestrator:
         conversation_id: str,
         cache_key: str,
     ) -> AsyncGenerator[str, None]:
-        """Run the agent loop, tee events, and persist the result to cache."""
         content_events: list[str] = []
         metadata_event: str | None = None
 
@@ -143,23 +172,32 @@ class Orchestrator:
             return
 
         meta_data = self._parse_sse_payload(metadata_event)
-        # Strip per-session fields before caching — conversation_id must
-        # never leak across chats via the cache.
+        # Never leak per-session fields into the cache.
         meta_data.pop("conversation_id", None)
 
-        await self.cache.set(
-            cache_key,
-            {"events": content_events, "metadata": meta_data},
-            ttl=_CACHE_TTL_SECONDS,
-        )
-        logger.info(f"💾 Cached answer for: {rewritten.resolved_question}")
+        try:
+            await self.cache.set(
+                cache_key,
+                {"events": content_events, "metadata": meta_data},
+                ttl=_CACHE_TTL_SECONDS,
+            )
+            logger.info(f"💾 Cached answer for: {rewritten.resolved_question}")
+        except Exception as e:
+            # Cached write failure must not surface after a successful stream.
+            logger.warning(f"Cache write failed, answer served uncached: {e}")
 
     # ------------------------------------------------------------------ #
     # Fast-path                                                          #
     # ------------------------------------------------------------------ #
 
     def _is_chitchat(self, question: str) -> bool:
-        return bool(_CHITCHAT_PATTERN.match(question.strip()))
+        stripped = question.strip()
+        # Sanity guard — very long inputs are never chit-chat even if they
+        # start with "hi". Prevents "Hi, could you compare A and B..." from
+        # bypassing RAG.
+        if len(stripped) > 60:
+            return False
+        return bool(_CHITCHAT_PATTERN.match(stripped))
 
     # ------------------------------------------------------------------ #
     # Pre-flight                                                         #
@@ -229,7 +267,7 @@ class Orchestrator:
 
         Tool use is orthogonal to evidence sufficiency: an Analyst that
         called the Calculator and still declares `has_enough_evidence=False`
-        with a meaningful `missing_info` MUST be allowed to loop again.
+        with meaningful `missing_info` MUST be allowed to loop again.
         """
         if analysis.follow_up_query:
             return analysis.follow_up_query
@@ -238,8 +276,7 @@ class Orchestrator:
         if not missing:
             return ""
 
-        lower = missing.lower()
-        if any(phrase in lower for phrase in _STOP_PHRASES):
+        if _is_stop_phrase(missing):
             return ""
 
         return f"{question} {missing}"
@@ -248,8 +285,21 @@ class Orchestrator:
     # Metadata / citations                                               #
     # ------------------------------------------------------------------ #
 
-    def _build_citations(self, evidence: EvidencePackage) -> list[Citation]:
+    def _build_citations(
+        self,
+        evidence: EvidencePackage,
+        cited_pairs: set[tuple[str, int]] | None = None,
+    ) -> list[Citation]:
+        """Construct citations for the metadata event.
+
+        M7: when ``cited_pairs`` is provided, only chunks whose (doc, page)
+        was actually cited in the final answer are surfaced. This matches
+        what the user sees in the answer text — no "here are 5 sources"
+        when only one was cited.
+        """
         if evidence.is_empty:
+            return []
+        if not cited_pairs:
             return []
         return [
             Citation(
@@ -261,6 +311,7 @@ class Orchestrator:
                 section=chunk.section,
             )
             for chunk in evidence.chunks
+            if self.verifier.chunk_was_cited(chunk, cited_pairs)
         ]
 
     def _build_metadata(
@@ -297,15 +348,28 @@ class Orchestrator:
         return " ".join(text.lower().split())
 
     @classmethod
-    def _compute_cache_key(cls, resolved_question: str, available_docs: list[str] | None) -> str:
-        """Cache key = normalized resolved question + hash of the doc set.
+    def _compute_cache_key(
+        cls,
+        resolved_question: str,
+        available_docs: list[str] | None,
+        filters: dict[str, Any] | None = None,
+    ) -> str:
+        """Cache key = normalized resolved question + doc-set + filters.
 
-        Uploading any document invalidates every cached answer because the
-        right answer to a question may change when new evidence exists.
+        Filters MUST be part of the key: two identical questions can produce
+        different answers depending on `doc_names`, `page`, `access_tags`, etc.
+        Omitting them (C4 root cause) serves a differently-filtered cached
+        answer under a matching-looking question.
         """
         clean = cls._normalize_for_cache(resolved_question)
-        doc_hash = hashlib.md5(",".join(sorted(available_docs or [])).encode()).hexdigest()
-        return f"chat:{hashlib.md5((clean + doc_hash).encode()).hexdigest()}"
+        doc_hash = hashlib.md5(
+            json.dumps(sorted(available_docs or []), separators=(",", ":")).encode()
+        ).hexdigest()
+        filters_hash = hashlib.md5(
+            json.dumps(filters or {}, sort_keys=True, separators=(",", ":"), default=str).encode()
+        ).hexdigest()
+        payload = f"{clean}|{doc_hash}|{filters_hash}"
+        return f"chat:{hashlib.md5(payload.encode()).hexdigest()}"
 
     async def _replay_from_cache(
         self,
@@ -313,13 +377,6 @@ class Orchestrator:
         conversation_id: str,
         question: str,
     ) -> AsyncGenerator[str, None]:
-        """Replay a cached answer for THIS conversation.
-
-        The cached `metadata` payload intentionally omits `conversation_id`
-        because that field is per-session. We stamp the current id here so a
-        cache hit in a new chat never leaks the original chat's server-side
-        identity into the client.
-        """
         answer_text = ""
 
         for event in cached.get("events", []):
@@ -358,7 +415,7 @@ class Orchestrator:
                     "feedback",
                     {
                         "loop": loop_count,
-                        "message": (f"Refining search query to: '{current_query}'..."),
+                        "message": f"Refining search query to: '{current_query}'...",
                     },
                 )
                 yield self._sse("state", {"state": "retrieving"})
@@ -393,14 +450,12 @@ class Orchestrator:
                 },
             )
 
-        citations = self._build_citations(evidence)
         yield self._sse("state", {"state": "answering"})
 
         async for chunk in self._stream_answer(
             resolved_question,
             evidence,
             analysis_context,
-            citations,
             all_used_tools,
             conversation_id,
         ):
@@ -429,7 +484,6 @@ class Orchestrator:
         question: str,
         evidence: EvidencePackage,
         analysis_context: str,
-        citations: list[Citation],
         all_used_tools: set[str],
         conversation_id: str,
     ) -> AsyncGenerator[str, None]:
@@ -452,6 +506,12 @@ class Orchestrator:
                     "Please rephrase your question."
                 )
             yield self._sse("correction", {"answer": final_answer})
+
+        # M7: derive citations from the FINAL (verified) answer. Chunks whose
+        # (doc, page) is not cited do not appear in the metadata — no more
+        # "5 sources" alongside a one-sentence answer.
+        cited_pairs = self.verifier.extract_cited_pairs(final_answer)
+        citations = self._build_citations(evidence, cited_pairs)
 
         await self._save_turn(conversation_id, question, final_answer)
 
