@@ -3,7 +3,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from src.api.routers import chat, conversations, documents, health, jobs
+from src.api.routers import chat, conversations, documents, health, jobs, reports, voice
 from src.core.constants import APP_NAME
 from src.core.errors import AppError
 from src.core.logging import setup_logging
@@ -46,6 +46,8 @@ def create_app() -> FastAPI:
     app.include_router(jobs.router, prefix="/jobs", tags=["Jobs"])
     app.include_router(chat.router, prefix="/chat", tags=["Chat"])
     app.include_router(conversations.router, prefix="/conversations", tags=["Conversations"])
+    app.include_router(voice.router, prefix="/voice", tags=["voice"])
+    app.include_router(reports.router, prefix="/reports", tags=["reports"])
 
     return app
 

@@ -3,6 +3,20 @@ FROM python:3.12-slim AS base
 # curl is required only for the compose healthcheck on this service.
 RUN apt-get update && apt-get install -y \
     curl \
+    ffmpeg \
+    libgl1 \
+    libglib2.0-0 \
+    libpango-1.0-0 \
+    libpangoft2-1.0-0 \
+    libcairo2 \
+    libgdk-pixbuf-2.0-0 \
+    shared-mime-info \
+    fonts-inter \
+    fonts-jetbrains-mono \
+    fonts-firacode \
+    fonts-lato \
+    fonts-open-sans \
+    fonts-noto-core \
     && rm -rf /var/lib/apt/lists/*
 
 # Install uv

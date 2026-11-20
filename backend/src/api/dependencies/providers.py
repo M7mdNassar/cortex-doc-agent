@@ -42,6 +42,21 @@ if TYPE_CHECKING:
     from src.infrastructure.vector_store.qdrant_adapter import QdrantAdapter
 
 
+from src.application.agents.report.content_agent import ContentAgent
+from src.application.agents.report.design_agent import DesignAgent
+from src.application.agents.report.orchestrator import ReportOrchestrator
+from src.application.use_cases.transcribe_audio import TranscribeAudioUseCase
+from src.infrastructure.relational.repositories.report_repository import (
+    ReportRepository,
+)
+from src.infrastructure.reports.storage import ReportStorage
+from src.infrastructure.reports.weasyprint_renderer import WeasyPrintRenderer
+from src.infrastructure.speech.audio_processor import AudioProcessor
+from src.infrastructure.speech.faster_whisper import FasterWhisperAdapter
+from src.infrastructure.speech.groq_whisper import GroqWhisperAdapter
+from src.infrastructure.speech.router import SpeechRouter
+
+
 @lru_cache
 def get_llm() -> "LLMRouter":
     from src.infrastructure.llm.router import LLMRouter
@@ -138,3 +153,64 @@ def get_ask_question_uc(session: DBSession) -> AskQuestionUseCase:
         cache=cache,
     )
     return AskQuestionUseCase(orchestrator)
+
+
+@lru_cache
+def get_audio_processor() -> AudioProcessor:
+    return AudioProcessor()
+
+
+@lru_cache
+def get_speech_to_text() -> SpeechRouter:
+    return SpeechRouter(
+        primary=GroqWhisperAdapter(),
+        fallback=FasterWhisperAdapter(get_audio_processor()),
+    )
+
+
+def get_transcribe_audio_uc() -> TranscribeAudioUseCase:
+    # No DBSession — STT doesn't touch the DB.
+    return TranscribeAudioUseCase(
+        stt=get_speech_to_text(),
+        audio_processor=get_audio_processor(),
+    )
+
+
+@lru_cache
+def get_report_storage() -> ReportStorage:
+    return ReportStorage()
+
+
+@lru_cache
+def get_report_renderer() -> WeasyPrintRenderer:
+    return WeasyPrintRenderer()
+
+
+@lru_cache
+def get_report_orchestrator() -> ReportOrchestrator:
+    # Reuse the existing agent wiring — reports and chat cite identically.
+    retriever = RetrieverAgent(
+        get_embedder(),
+        get_sparse_embedder(),
+        get_vector_store(),
+        get_reranker(),
+    )
+    registry = ToolRegistry()
+    registry.register(Calculator())
+    registry.register(DocumentComparison())
+    registry.register(TableExtractor())
+    registry.register(DataAnalysis())
+    analyst = AnalystAgent(get_llm(), registry)
+    answer = AnswerAgent(get_llm())
+    return ReportOrchestrator(
+        llm=get_llm(),
+        content_agent=ContentAgent(retriever, analyst, answer),
+        design_agent=DesignAgent(get_llm()),
+        renderer=get_report_renderer(),
+    )
+
+
+def get_report_repo(
+    session: DBSession,
+) -> ReportRepository:
+    return ReportRepository(session)

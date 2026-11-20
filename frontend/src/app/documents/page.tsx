@@ -60,8 +60,9 @@ export default function DocumentsPage() {
             <div className="flex flex-col items-center justify-center py-20 bg-white/5 border-2 border-dashed border-white/10 rounded-2xl text-center">
               <FileText className="w-16 h-16 text-slate-600 mb-4" />
               <h3 className="text-lg font-semibold text-slate-300">No documents yet</h3>
-              <p className="text-sm text-slate-500 mt-2 max-w-sm">Upload your first PDF, DOCX, or TXT file above to start chatting with your data.</p>
-            </div>
+<p className="text-sm text-slate-500 mt-2 max-w-sm">
+  Upload your first PDF, DOCX, TXT, or image above to start chatting with your data.
+</p>            </div>
           ) : (
             <div className="grid gap-3">
               {data?.items.map((doc) => (

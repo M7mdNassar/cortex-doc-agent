@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{{ document.title }}</title>
+<style>{{ css }}</style>
+</head>
+<body>
+
+{% if spec.cover_page.enabled %}
+<section class="cover cover-{{ spec.cover_page.layout }}">
+  <div class="cover-title">{{ document.title }}</div>
+  {% if document.subtitle %}<div class="cover-subtitle">{{ document.subtitle }}</div>{% endif %}
+  <div class="cover-meta">
+    {% if document.author %}{{ document.author }}<br>{% endif %}
+    {{ document.date|format_date }}
+  </div>
+</section>
+{% endif %}
+
+{% if spec.table_of_contents and document.sections|length > 2 %}
+<section class="toc">
+  <h1>Table of Contents</h1>
+  <ul>
+    {% for s in document.sections %}
+    <li><a href="#section-{{ loop.index }}">{{ s.title }}</a></li>
+    {% endfor %}
+    {% if document.sources %}<li><a href="#sources">Sources</a></li>{% endif %}
+  </ul>
+</section>
+{% endif %}
+
+{% if document.abstract %}
+<section class="section">
+  <h1>Abstract</h1>
+  <p>{{ document.abstract }}</p>
+</section>
+{% endif %}
+
+{% for s in document.sections %}
+<section class="section{% if s.page_break_before %} page-break{% endif %}" id="section-{{ loop.index }}">
+  {% if s.level == 1 %}<h1>{{ s.title }}</h1>{% else %}<h2>{{ s.title }}</h2>{% endif %}
+  {% for block in s.blocks %}
+    {{ block|render_block }}
+  {% endfor %}
+</section>
+{% endfor %}
+
+{% if document.sources %}
+<section class="sources" id="sources">
+  <h1>Sources</h1>
+  <ol>
+    {% for src in document.sources %}
+    <li>{{ src.doc_name }}, p. {{ src.page }}</li>
+    {% endfor %}
+  </ol>
+</section>
+{% endif %}
+
+</body>
+</html>

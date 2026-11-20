@@ -1,0 +1,3 @@
+{% if b.ordered %}<ol>{% else %}<ul>{% endif %}
+{% for item in b.items %}<li>{{ item }}</li>{% endfor %}
+{% if b.ordered %}</ol>{% else %}</ul>{% endif %}

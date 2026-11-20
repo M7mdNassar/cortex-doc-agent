@@ -2,24 +2,47 @@ import asyncio
 
 import structlog
 
+from src.application.agents.analyst.analyst_agent import AnalystAgent
+from src.application.agents.answer.answer_agent import AnswerAgent
+from src.application.agents.report.content_agent import ContentAgent
+from src.application.agents.report.design_agent import DesignAgent
+from src.application.agents.report.orchestrator import ReportOrchestrator
+from src.application.agents.retriever.retriever_agent import RetrieverAgent
 from src.application.ingestion.pipeline import IngestionPipeline
+from src.application.tools.calculator import Calculator
+from src.application.tools.data_analysis import DataAnalysis
+from src.application.tools.document_comparison import DocumentComparison
+from src.application.tools.registry import ToolRegistry
+from src.application.tools.table_extractor import TableExtractor
+from src.application.use_cases.generate_report import GenerateReportUseCase
 from src.domain.entities.job import JobStatus
+from src.domain.entities.report import ReportStatus
 from src.domain.exceptions import IngestionError
 from src.domain.value_objects.document_id import DocumentId
 from src.infrastructure.embeddings.bge_adapter import BGEAdapter
 from src.infrastructure.embeddings.bm25_adapter import BM25SparseAdapter
+from src.infrastructure.llm.router import LLMRouter
 from src.infrastructure.queue.celery_app import celery_task
 from src.infrastructure.relational.db import AsyncSessionLocal
-from src.infrastructure.relational.repositories.chunk_repository import (
-    ChunkRepository,
-)
+from src.infrastructure.relational.repositories.chunk_repository import ChunkRepository
 from src.infrastructure.relational.repositories.document_repository import (
     DocumentRepository,
 )
 from src.infrastructure.relational.repositories.job_repository import JobRepository
+from src.infrastructure.relational.repositories.report_repository import (
+    ReportRepository,
+)
+from src.infrastructure.reports.storage import ReportStorage
+from src.infrastructure.reports.weasyprint_renderer import WeasyPrintRenderer
+from src.infrastructure.rerankers.cross_encoder_adapter import CrossEncoderAdapter
 from src.infrastructure.vector_store.qdrant_adapter import QdrantAdapter
 
 logger = structlog.get_logger(__name__)
+
+
+# --------------------------------------------------------------------------- #
+# Ingestion task                                                              #
+# --------------------------------------------------------------------------- #
 
 
 @celery_task("ingest_document")
@@ -43,15 +66,13 @@ async def _ingest_document_async(document_id: str, file_path: str, job_id: str) 
 
     # AsyncQdrantClient binds to the current event loop. Each Celery task runs
     # in a fresh loop via asyncio.run(), so a process-global singleton would
-    # leak cross-loop resources. Per-task create + close is the correct
-    # pattern; the try/finally below is the ONLY correct place to close.
+    # leak cross-loop resources. Per-task create + close is the only correct
+    # pattern for loop-bound async clients.
     vector_store = QdrantAdapter()
 
     # Capture the outcome, then update the job ONCE outside the try/except.
-    # Otherwise, if the ingestion succeeds but `_update_job_status(COMPLETED)`
-    # itself raises (DB blip), the except handler would incorrectly mark the
-    # job FAILED even though the document is INDEXED — an inconsistency the
-    # frontend would surface as "failed" on a doc that is ready to query.
+    # Otherwise a transient DB failure on the COMPLETED write would fall into
+    # the except branch and incorrectly mark an INDEXED document's job FAILED.
     succeeded = False
     error_message: str | None = None
 
@@ -92,9 +113,6 @@ async def _ingest_document_async(document_id: str, file_path: str, job_id: str) 
         except Exception as close_err:
             logger.warning(f"Failed to close Qdrant client: {close_err}")
 
-    # Status update runs exactly once, with a truthful outcome, AFTER the
-    # client is closed. A failure here is a genuine Celery task failure
-    # (broker/DB problem) — that's the right behaviour for acks_late.
     await _update_job_status(
         job_id,
         JobStatus.COMPLETED if succeeded else JobStatus.FAILED,
@@ -103,3 +121,98 @@ async def _ingest_document_async(document_id: str, file_path: str, job_id: str) 
 
     if succeeded:
         logger.info(f"Finished ingestion for {document_id} (job {job_id})")
+
+
+# --------------------------------------------------------------------------- #
+# Report generation task                                                      #
+# --------------------------------------------------------------------------- #
+
+
+@celery_task("generate_report")
+def generate_report_task(
+    report_id: str,
+    request: str,
+    title: str | None,
+    template_hint: str | None,
+) -> None:
+    asyncio.run(_generate_report_async(report_id, request, title, template_hint))
+
+
+async def _generate_report_async(
+    report_id: str,
+    request: str,
+    title: str | None,
+    template_hint: str | None,
+) -> None:
+    logger.info(f"Starting report generation {report_id}")
+
+    # Fresh Qdrant client and fresh LLMRouter per task — both bind to the
+    # event loop created by asyncio.run(), and re-using them across tasks
+    # would raise "Event loop is closed".
+    vector_store = QdrantAdapter()
+    llm = LLMRouter()
+
+    try:
+        async with AsyncSessionLocal() as session:
+            registry = ToolRegistry()
+            registry.register(Calculator())
+            registry.register(DocumentComparison())
+            registry.register(TableExtractor())
+            registry.register(DataAnalysis())
+
+            retriever = RetrieverAgent(
+                BGEAdapter(),
+                BM25SparseAdapter(),
+                vector_store,
+                CrossEncoderAdapter(),
+            )
+
+            orchestrator = ReportOrchestrator(
+                llm=llm,
+                content_agent=ContentAgent(
+                    retriever=retriever,
+                    analyst=AnalystAgent(llm, registry),
+                    answer_agent=AnswerAgent(llm),
+                ),
+                design_agent=DesignAgent(llm),
+                renderer=WeasyPrintRenderer(),
+            )
+
+            use_case = GenerateReportUseCase(
+                orchestrator=orchestrator,
+                report_repo=ReportRepository(session),
+                storage=ReportStorage(),
+            )
+
+            # GenerateReportUseCase.execute already handles per-stage errors
+            # and publishes progress via Redis pub/sub. A crash inside it
+            # (e.g. DB write failure) is caught here so the report is never
+            # left stuck in PENDING/RENDERING forever.
+            await use_case.execute(report_id, request, title, template_hint)
+
+        logger.info(f"Finished report generation {report_id}")
+
+    except Exception as e:
+        logger.exception(f"Report task crashed for {report_id}: {e}")
+        # GenerateReportUseCase marks FAILED for its own errors — this is
+        # the safety net for failures *before* the use case runs (e.g. DB
+        # connect failure while opening the session).
+        try:
+            async with AsyncSessionLocal() as session:
+                repo = ReportRepository(session)
+                report = await repo.get(report_id)
+                if report and report.status not in (
+                    ReportStatus.READY,
+                    ReportStatus.FAILED,
+                ):
+                    report.status = ReportStatus.FAILED
+                    report.error_message = str(e)[:500]
+                    await repo.save(report)
+        except Exception as save_err:
+            logger.error(f"Failed to mark report {report_id} as FAILED: {save_err}")
+
+    finally:
+        try:
+            await vector_store.client.close()
+        except Exception as close_err:
+            logger.warning(f"Failed to close Qdrant client: {close_err}")

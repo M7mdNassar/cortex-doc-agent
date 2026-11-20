@@ -2,7 +2,15 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { MessageSquare, FileText, Sparkles, Activity, Plus, Trash2 } from "lucide-react";
+import {
+  MessageSquare,
+  FileText,
+  Sparkles,
+  Activity,
+  Plus,
+  Trash2,
+  FileBarChart,
+} from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useEffect, useState } from "react";
 import { useChatHistory } from "@/providers/ChatProvider";
@@ -15,7 +23,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const [health, setHealth] = useState<HealthState>("checking");
-  const { conversations, activeId, setActiveId, createNewChat, deleteChat } = useChatHistory();
+  const { conversations, activeId, setActiveId, createNewChat, deleteChat } =
+    useChatHistory();
 
   useEffect(() => {
     let cancelled = false;
@@ -69,17 +78,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="flex h-screen font-sans selection:bg-teal-500/30 overflow-hidden">
-      {/* Sidebar */}
       <aside className="w-72 border-r border-white/5 bg-slate-950/40 backdrop-blur-2xl flex flex-col z-20 shadow-[4px_0_24px_rgba(0,0,0,0.2)]">
-        {/* Logo */}
         <div className="h-16 flex items-center px-6 border-b border-white/5">
           <div className="flex items-center justify-center w-8 h-8 rounded-xl bg-gradient-to-br from-teal-400 to-teal-600 shadow-[0_0_15px_rgba(20,184,166,0.4)] mr-3">
             <Sparkles className="h-5 w-5 text-white" />
           </div>
-          <span className="font-bold text-lg tracking-tight text-white">Cortex</span>
+          <span className="font-bold text-lg tracking-tight text-white">
+            Cortex
+          </span>
         </div>
 
-        {/* New Chat Button */}
         <div className="p-4">
           <Button
             onClick={handleNewChat}
@@ -89,7 +97,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </Button>
         </div>
 
-        {/* Navigation */}
         <nav className="px-4 space-y-1">
           <Link
             href="/chat"
@@ -113,9 +120,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           >
             <FileText className="h-4 w-4" /> Knowledge Base
           </Link>
+          <Link
+            href="/reports"
+            className={cn(
+              "flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-all",
+              pathname === "/reports"
+                ? "bg-white/10 text-white"
+                : "text-slate-400 hover:text-white hover:bg-white/5"
+            )}
+          >
+            <FileBarChart className="h-4 w-4" /> Reports
+          </Link>
         </nav>
 
-        {/* History List */}
         <div className="flex-1 overflow-y-auto px-4 py-6">
           <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-3 px-3">
             Recent
@@ -145,17 +162,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </div>
             ))}
             {conversations.length === 0 && (
-              <p className="text-sm text-slate-600 px-3 italic">No history yet.</p>
+              <p className="text-sm text-slate-600 px-3 italic">
+                No history yet.
+              </p>
             )}
           </div>
         </div>
 
-        {/* Footer (Status) */}
         <div className="p-4 border-t border-white/5">
           <div className="px-3 py-3 rounded-xl bg-white/5 border border-white/5">
             <div className="flex items-center gap-2 mb-2">
               <Activity className="w-4 h-4 text-slate-400" />
-              <span className="text-xs font-semibold text-slate-300">System Status</span>
+              <span className="text-xs font-semibold text-slate-300">
+                System Status
+              </span>
             </div>
             <div className="flex items-center gap-2">
               <div className={cn("w-2 h-2 rounded-full", healthDot)} />
@@ -165,7 +185,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </div>
       </aside>
 
-      <main className="flex-1 flex flex-col min-w-0 overflow-hidden relative">{children}</main>
+      <main className="flex-1 flex flex-col min-w-0 overflow-hidden relative">
+        {children}
+      </main>
     </div>
   );
 }

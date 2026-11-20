@@ -23,6 +23,10 @@ function normalizeName(s: string): string {
   return s.toLowerCase().replace(FILE_EXT, "").trim();
 }
 
+function citationEmoji(filename: string): string {
+  return /\.(png|jpe?g|webp|tiff?|bmp)$/i.test(filename) ? "🖼️" : "📄";
+}
+
 export function MessageBubble({
   message,
   activeCitation,
@@ -88,7 +92,7 @@ export function MessageBubble({
               )}
               title="Click to view source"
             >
-              📄 {citation.doc_name} (p. {citation.page})
+              📄 {citationEmoji(citation.doc_name)} {citation.doc_name} (p. {citation.page})
             </button>
           );
         }

@@ -1,0 +1,4 @@
+{% if rendered_uri %}
+<img src="{{ rendered_uri }}" alt="{{ b.title }}" style="width:100%;">
+{% if b.caption %}<p class="caption">{{ b.caption }}</p>{% endif %}
+{% endif %}

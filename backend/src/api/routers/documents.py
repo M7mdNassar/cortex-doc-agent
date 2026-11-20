@@ -16,7 +16,19 @@ from src.domain.value_objects.document_id import DocumentId
 router = APIRouter()
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
-ALLOWED_EXTENSIONS = {"pdf", "docx", "txt", "md"}
+ALLOWED_EXTENSIONS = {
+    "pdf",
+    "docx",
+    "txt",
+    "md",
+    "png",
+    "jpg",
+    "jpeg",
+    "webp",
+    "tiff",
+    "tif",
+    "bmp",
+}
 
 
 @router.post("")

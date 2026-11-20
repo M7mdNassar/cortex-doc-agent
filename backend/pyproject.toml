@@ -9,39 +9,38 @@ dependencies = [
     "fastapi>=0.109.0",
     "uvicorn[standard]>=0.27.0",
     "python-multipart>=0.0.7",
-
     # Config & data
     "pydantic>=2.6.0",
     "pydantic-settings>=2.1.0",
     "sqlalchemy[asyncio]>=2.0.25",
     "aiosqlite>=0.19.0",
     "alembic>=1.13.1",
-
     # Vector store & cache
     "qdrant-client>=1.7.0",
     "redis>=5.0.1",
-
     # ML (dense + sparse + reranker — all via fastembed)
     "fastembed>=0.9.1",
     "onnxruntime==1.23.2; sys_platform == 'darwin' and platform_machine == 'x86_64'",
-
     # Workers
     "celery>=5.3.6",
-
     # Observability
     "structlog>=24.1.0",
-
     # Ingestion & parsing
     "python-docx>=1.1.0",
     "pdfplumber>=0.10.3",
-
     # LLM & tools
     "groq>=1.7.0",
     "numexpr>=2.14.2",
     "pandas>=2.2.0",
-
     # Utilities
     "aiofiles>=25.1.0",
+    "faster-whisper>=1.2.1",
+    "rapidocr-onnxruntime>=1.4.4",
+    "pillow>=13.0.0",
+    "jinja2>=3.1.6",
+    "markdown-it-py>=4.3.0",
+    "weasyprint>=70.0",
+    "matplotlib>=3.11.2",
 ]
 
 [project.optional-dependencies]

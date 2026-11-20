@@ -24,15 +24,40 @@ export type HealthResponse = {
   dependencies: Record<string, string>;
 };
 
-/**
- * SSE event union — matches every event the backend can emit.
- * Kept as a discriminated union so consumers get type-safe access to `data`.
- */
+export type VoiceTranscript = {
+  text: string;
+  language: string | null;
+  duration_s: number;
+  engine: string;
+};
+
+export type ReportStatus =
+  | "pending"
+  | "planning"
+  | "researching"
+  | "designing"
+  | "rendering"
+  | "ready"
+  | "failed";
+
+export type Report = {
+  id: string;
+  title: string;
+  status: ReportStatus;
+  template: string | null;
+  page_count: number | null;
+  size_bytes: number | null;
+  error_message: string | null;
+  created_at: string;
+  download_url: string | null;
+};
+
 export type SSEEvent =
   | { event: "state"; data: { state: string } }
   | { event: "token"; data: { token: string } }
   | { event: "feedback"; data: { loop: number; message: string } }
   | { event: "correction"; data: { answer: string } }
+  | { event: "transcript"; data: VoiceTranscript }
   | {
       event: "metadata";
       data: {
@@ -44,20 +69,75 @@ export type SSEEvent =
     }
   | { event: "error"; data: { message: string; recoverable?: boolean } };
 
+export type ReportSSEEvent =
+  | { event: "created"; data: { report_id: string; status: string } }
+  | { event: "stage"; data: { stage: "planning" | "researching" | "designing" | "rendering" } }
+  | { event: "plan_ready"; data: { sections: { title: string; level: number }[] } }
+  | { event: "design_ready"; data: { template: string; colors: Record<string, string> } }
+  | {
+      event: "pdf_ready";
+      data: {
+        report_id: string;
+        page_count: number;
+        size_bytes: number;
+        template: string;
+        download_url: string;
+      };
+    }
+  | { event: "error"; data: { message: string; stage?: string } };
+
 async function readError(res: Response, fallback: string): Promise<string> {
   try {
     const body = await res.json();
-    if (body && typeof body.message === "string") return body.message;
+    if (body) {
+      // Backend uses AppError → {code, message, ...}; FastAPI defaults use {detail}.
+      if (typeof body.message === "string" && body.message) return body.message;
+      if (typeof body.detail === "string" && body.detail) return body.detail;
+    }
   } catch {
     /* fall through */
   }
   return fallback;
 }
 
+/**
+ * Shared SSE frame parser. Yields one parsed event per `event: …\ndata: …\n\n`.
+ * Both chat and reports emit this exact wire format.
+ */
+async function* parseSSE<T>(response: Response): AsyncGenerator<T, void, unknown> {
+  if (!response.body) throw new Error("No response body");
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const parts = buffer.split("\n\n");
+    buffer = parts.pop() || "";
+    for (const part of parts) {
+      if (!part.trim()) continue;
+      const eventMatch = part.match(/^event: (.*)$/m);
+      const dataMatch = part.match(/^data: (.*)$/m);
+      if (eventMatch && dataMatch) {
+        try {
+          yield {
+            event: eventMatch[1].trim(),
+            data: JSON.parse(dataMatch[1]),
+          } as T;
+        } catch (e) {
+          console.error("Failed to parse SSE data:", e, part);
+        }
+      }
+    }
+  }
+}
+
 export const api = {
   getDocuments: async (): Promise<{ items: Document[] }> => {
     const res = await fetch(`${API_URL}/documents`);
-    if (!res.ok) throw new Error("Failed to fetch documents");
+    if (!res.ok) throw new Error(await readError(res, "Failed to fetch documents"));
     return res.json();
   },
 
@@ -68,50 +148,62 @@ export const api = {
       method: "POST",
       body: formData,
     });
-    if (!res.ok) {
-      throw new Error(await readError(res, "Upload failed"));
-    }
+    if (!res.ok) throw new Error(await readError(res, "Upload failed"));
     return res.json();
   },
 
   deleteDocument: async (id: string) => {
-    const res = await fetch(`${API_URL}/documents/${id}`, {
-      method: "DELETE",
-    });
-    if (!res.ok) {
-      throw new Error(await readError(res, "Delete failed"));
-    }
+    const res = await fetch(`${API_URL}/documents/${id}`, { method: "DELETE" });
+    if (!res.ok) throw new Error(await readError(res, "Delete failed"));
     return res.json();
   },
 
-  /** Deletes the server-side conversation row and its messages. */
   deleteConversation: async (conversationId: string): Promise<void> => {
     const res = await fetch(`${API_URL}/conversations/${conversationId}`, {
       method: "DELETE",
     });
-    if (!res.ok) {
-      throw new Error(await readError(res, "Delete conversation failed"));
-    }
+    if (!res.ok) throw new Error(await readError(res, "Delete conversation failed"));
   },
 
   getHealth: async (): Promise<HealthResponse> => {
     const res = await fetch(`${API_URL}/health`);
-    // /health returns 503 when degraded — body is still valid JSON.
-    if (res.status === 503) {
-      return res.json();
-    }
+    if (res.status === 503) return res.json();
     if (!res.ok) throw new Error("Health check failed");
     return res.json();
   },
 
-  /**
-   * Stream a chat response from the backend.
-   *
-   * @param message       User's message
-   * @param conversationId Optional backend conversation ID. Send this on
-   *                       every turn after the first so the QueryRewriter
-   *                       can resolve pronouns ("its", "that") from history.
-   */
+  // ── Voice (Phase 2) ────────────────────────────────────────────────
+
+  voiceTranscribe: async (
+    audio: Blob,
+    filename = "recording.webm"
+  ): Promise<VoiceTranscript> => {
+    const form = new FormData();
+    form.append("audio", audio, filename);
+    const res = await fetch(`${API_URL}/voice/transcribe`, {
+      method: "POST",
+      body: form,
+    });
+    if (!res.ok) throw new Error(await readError(res, "Transcription failed"));
+    return res.json();
+  },
+
+  /** One-shot voice → streamed answer. Optional (default UI uses transcribe-then-chat). */
+  voiceChatStream: async function* (
+    audio: Blob,
+    conversationId?: string | null,
+    filename = "recording.webm"
+  ): AsyncGenerator<SSEEvent, void, unknown> {
+    const form = new FormData();
+    form.append("audio", audio, filename);
+    if (conversationId) form.append("conversation_id", conversationId);
+    const res = await fetch(`${API_URL}/voice/chat`, { method: "POST", body: form });
+    if (!res.ok) throw new Error(await readError(res, "Voice chat failed"));
+    yield* parseSSE<SSEEvent>(res);
+  },
+
+  // ── Chat (existing) ────────────────────────────────────────────────
+
   chatStream: async function* (
     message: string,
     conversationId?: string | null
@@ -128,40 +220,40 @@ export const api = {
       body: JSON.stringify(body),
     });
 
-    if (!res.ok) {
-      throw new Error(await readError(res, "Chat failed"));
-    }
-    if (!res.body) throw new Error("No response body");
+    if (!res.ok) throw new Error(await readError(res, "Chat failed"));
+    yield* parseSSE<SSEEvent>(res);
+  },
 
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
+  // ── Reports (Phase 4) ──────────────────────────────────────────────
 
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
+  getReports: async (): Promise<Report[]> => {
+    const res = await fetch(`${API_URL}/reports`);
+    if (!res.ok) throw new Error(await readError(res, "Failed to load reports"));
+    return res.json();
+  },
 
-      buffer += decoder.decode(value, { stream: true });
-      const parts = buffer.split("\n\n");
-      buffer = parts.pop() || "";
+  getReport: async (id: string): Promise<Report> => {
+    const res = await fetch(`${API_URL}/reports/${id}`);
+    if (!res.ok) throw new Error(await readError(res, "Report not found"));
+    return res.json();
+  },
 
-      for (const part of parts) {
-        if (!part.trim()) continue;
+  reportDownloadUrl: (id: string): string => `${API_URL}/reports/${id}/download`,
 
-        const eventMatch = part.match(/^event: (.*)$/m);
-        const dataMatch = part.match(/^data: (.*)$/m);
-
-        if (eventMatch && dataMatch) {
-          try {
-            yield {
-              event: eventMatch[1].trim(),
-              data: JSON.parse(dataMatch[1]),
-            } as SSEEvent;
-          } catch (e) {
-            console.error("Failed to parse SSE data:", e, part);
-          }
-        }
-      }
-    }
+  generateReportStream: async function* (payload: {
+    request: string;
+    title?: string | null;
+    template_hint?: string | null;
+  }): AsyncGenerator<ReportSSEEvent, void, unknown> {
+    const res = await fetch(`${API_URL}/reports/stream`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "text/event-stream",
+      },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new Error(await readError(res, "Report generation failed"));
+    yield* parseSSE<ReportSSEEvent>(res);
   },
 };
