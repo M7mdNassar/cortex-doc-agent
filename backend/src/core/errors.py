@@ -36,3 +36,30 @@ class UnauthorizedError(AppError):
 class InsufficientEvidenceError(AppError):
     def __init__(self, message: str = "Not enough evidence to answer the question."):
         super().__init__("INSUFFICIENT_EVIDENCE", message, 422)
+
+
+class AudioError(AppError):
+    """Raised for any audio validation/transcription failure.
+
+    ``code`` is automatically prefixed with ``AUDIO_`` so e.g.
+    ``AudioError("NO_SPEECH", ...)`` produces ``AUDIO_NO_SPEECH``.
+    """
+
+    def __init__(self, code: str, message: str, status_code: int = 422):
+        super().__init__(f"AUDIO_{code}", message, status_code)
+
+
+class OcrError(AppError):
+    """Raised for any image-OCR failure.
+
+    ``code`` is prefixed with ``OCR_`` so callers branch on the full code
+    (``OCR_NO_TEXT``, ``OCR_INVALID_IMAGE``, ``OCR_TOO_SMALL``, …).
+    """
+
+    def __init__(self, code: str, message: str, status_code: int = 422):
+        super().__init__(f"OCR_{code}", message, status_code)
+
+
+class ReportError(AppError):
+    def __init__(self, code: str, message: str, status_code: int = 500):
+        super().__init__(f"REPORT_{code}", message, status_code)

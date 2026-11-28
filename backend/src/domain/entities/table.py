@@ -10,5 +10,5 @@ class Table:
     document_id: DocumentId
     page_range: PageRange
     markdown_content: str
-    confidence: Confidence
+    confidence: Confidence | None = None
     section: str | None = None

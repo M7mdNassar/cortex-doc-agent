@@ -1,23 +1,21 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel
+from fastapi.responses import StreamingResponse
 
 from src.api.dependencies.providers import get_ask_question_uc
+from src.api.schemas.chat import ChatRequest
 from src.application.use_cases.ask_question import AskQuestionUseCase
 
 router = APIRouter()
 
 
-class ChatRequest(BaseModel):
-    message: str
-    conversation_id: str | None = None
-
-
-@router.post("")
-async def chat(
+@router.post("/stream")
+async def chat_stream(
     request: ChatRequest,
     uc: Annotated[AskQuestionUseCase, Depends(get_ask_question_uc)],
-) -> dict[str, str | int]:
-    result = await uc.execute(request.message)
-    return result
+) -> StreamingResponse:
+    return StreamingResponse(
+        uc.execute_stream(request.message, request.conversation_id),
+        media_type="text/event-stream",
+    )

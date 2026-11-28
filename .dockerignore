@@ -28,3 +28,16 @@ data/
 
 **/.venv
 **/__pycache__
+
+**/node_modules
+**/.next
+**/*.pyc
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/data
+**/.env
+**/.git
+**/.DS_Store
+**/frontend/node_modules
+**/frontend/.next

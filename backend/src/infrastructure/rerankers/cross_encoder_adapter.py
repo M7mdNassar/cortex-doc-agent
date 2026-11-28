@@ -1,3 +1,5 @@
+import asyncio
+
 from src.domain.entities.chunk import Chunk
 from src.domain.ports.reranker import Reranker
 
@@ -8,19 +10,20 @@ class CrossEncoderAdapter(Reranker):
     def __init__(self) -> None:
         self.model = reranker_loader.load()
 
-    async def rerank(self, query: str, chunks: list[Chunk], top_k: int = 8) -> list[Chunk]:
+    async def rerank(
+        self, query: str, chunks: list[Chunk], top_k: int = 8
+    ) -> list[tuple[Chunk, float]]:
         if not chunks:
             return []
 
-        # Create pairs for the cross-encoder
-        pairs = [(query, chunk.text) for chunk in chunks]
+        texts = [chunk.text for chunk in chunks]
 
-        # Predict scores
-        scores = self.model.predict(pairs)
+        def _rerank() -> list[float]:
+            return [float(score) for score in self.model.rerank(query, texts)]
 
-        # Attach scores to chunks and sort
-        scored_chunks = list(zip(chunks, scores, strict=True))
-        scored_chunks.sort(key=lambda x: x[1], reverse=True)
+        scores = await asyncio.to_thread(_rerank)
 
-        # Return top_k
-        return [chunk for chunk, score in scored_chunks[:top_k]]
+        scored = list(zip(chunks, scores, strict=True))
+        scored.sort(key=lambda x: x[1], reverse=True)
+
+        return [(chunk, float(score)) for chunk, score in scored[:top_k]]

@@ -1,0 +1,4 @@
+<figure>
+  <img src="{{ b.url }}" alt="{{ b.caption or '' }}" style="width:{{ b.width_percent }}%;">
+  {% if b.caption %}<figcaption class="caption">{{ b.caption }}</figcaption>{% endif %}
+</figure>
